@@ -263,56 +263,105 @@ def run_all_tests():
         assert client_b.delete(f"/api/projects/{java_proj['id']}", headers=csrf_headers(client_b)).status_code == 404
         print("[PASS] Profile dashboard stats, activity log, profile update & cross-user isolation")
 
-        # 7. Authenticated WebSocket Python + Java execution + Path traversal + Fail-closed sandbox
-        with client_a.websocket_connect("/ws/run") as ws:
-            ws.send_json(
-                {
-                    "type": "start",
-                    "language": "python",
-                    "entry_file": "main.py",
-                    "files": [f for f in PYTHON_STARTER_FILES if not f["is_folder"]],
-                    "stdin": "",
-                }
-            )
-            out = []
-            sent = False
-            while True:
-                msg = ws.receive_json()
-                if msg["type"] in ("stdout", "stderr"):
-                    out.append(msg["data"])
-                    if not sent and "What is your name?" in "".join(out):
-                        ws.send_json({"type": "stdin", "data": "Alice\n"})
-                        sent = True
-                elif msg["type"] == "exit":
-                    assert msg["code"] == 0
-                    break
-            assert "Hello, Alice!" in "".join(out) and "[0, 1, 1, 2, 3, 5, 8, 13]" in "".join(out)
+        # 7. Authenticated WebSocket + REST Compiler Tests (Java, Python, Packages, Error Recovery, Repeated Runs, Permissions, Cleanup)
+        def ws_run_code(client: TestClient, language: str, entry_file: str, files: list[dict], stdin_prompt_reply: tuple[str, str] | None = None):
+            with client.websocket_connect("/ws/run") as ws:
+                ws.send_json(
+                    {
+                        "type": "start",
+                        "language": language,
+                        "entry_file": entry_file,
+                        "files": files,
+                        "stdin": "",
+                    }
+                )
+                out = []
+                sent = False
+                exit_code = None
+                while True:
+                    msg = ws.receive_json()
+                    if msg["type"] in ("stdout", "stderr"):
+                        out.append(msg["data"])
+                        if stdin_prompt_reply and not sent and stdin_prompt_reply[0] in "".join(out):
+                            ws.send_json({"type": "stdin", "data": stdin_prompt_reply[1]})
+                            sent = True
+                    elif msg["type"] == "exit":
+                        exit_code = msg["code"]
+                        break
+                return exit_code, "".join(out)
 
-        with client_a.websocket_connect("/ws/run") as ws:
-            ws.send_json(
-                {
-                    "type": "start",
-                    "language": "java",
-                    "entry_file": "src/Main.java",
-                    "files": [f for f in JAVA_STARTER_FILES if not f["is_folder"]],
-                    "stdin": "",
-                }
-            )
-            out = []
-            sent = False
-            while True:
-                msg = ws.receive_json()
-                if msg["type"] in ("stdout", "stderr"):
-                    out.append(msg["data"])
-                    if not sent and "factorial:" in "".join(out):
-                        ws.send_json({"type": "stdin", "data": "6\n"})
-                        sent = True
-                elif msg["type"] == "exit":
-                    assert msg["code"] == 0
-                    break
-            assert "6! = 720" in "".join(out)
+        # 7a. Python Hello World + input() + multi-file import
+        py_files = [f for f in PYTHON_STARTER_FILES if not f["is_folder"]]
+        code, py_out = ws_run_code(client_a, "python", "main.py", py_files, ("What is your name?", "Alice\n"))
+        assert code == 0 and "Hello, Alice!" in py_out and "[0, 1, 1, 2, 3, 5, 8, 13]" in py_out
 
-        # Path traversal blocked
+        # Python Hello World via REST
+        r_py_rest = client_a.post(
+            "/api/run",
+            headers=csrf_headers(client_a),
+            json={"language": "python", "entry_file": "hello.py", "files": [{"path": "hello.py", "content": "print('Py Hello World')"}]},
+        )
+        assert r_py_rest.status_code == 200 and r_py_rest.json()["stdout"].strip() == "Py Hello World"
+
+        # 7b. Single-file Java Hello World (Program17.java inside nested folder alongside Main.java)
+        prog17_files = [
+            {"path": "java/operators programs/arthimatic operations/Main.java", "content": "public class Main { public static void main(String[] a) { System.out.println(\"MAIN\"); } }"},
+            {"path": "java/operators programs/arthimatic operations/Program17.java", "content": "public class Program17 { public static void main(String[] a) { System.out.println(\"Hello Program17\"); } }"},
+        ]
+        code, p17_out = ws_run_code(client_a, "java", "java/operators programs/arthimatic operations/Program17.java", prog17_files)
+        assert code == 0 and "Hello Program17" in p17_out, f"Program17 failed: {p17_out}"
+
+        # 7c. Multiple Java source files + Multiple classes + Scanner input
+        java_files = [f for f in JAVA_STARTER_FILES if not f["is_folder"]]
+        code, j_out = ws_run_code(client_a, "java", "src/Main.java", java_files, ("factorial:", "6\n"))
+        assert code == 0 and "6! = 720" in j_out
+
+        # 7d. Java package declarations across multiple files
+        pkg_files = [
+            {"path": "com/codz/demo/Helper.java", "content": "package com.codz.demo;\npublic class Helper { public static String msg() { return \"Pkg OK\"; } }"},
+            {"path": "com/codz/demo/App.java", "content": "package com.codz.demo;\npublic class App { public static void main(String[] a) { System.out.println(Helper.msg()); } }"},
+        ]
+        code, pkg_out = ws_run_code(client_a, "java", "com/codz/demo/App.java", pkg_files)
+        assert code == 0 and "Pkg OK" in pkg_out, f"Package run failed: {pkg_out}"
+
+        # 7e. Compilation failure followed by corrected code & repeated Run execution
+        bad_java = [{"path": "Main.java", "content": "public class Main { public static void main(String[] a) { System.out.println(123) } }"}]
+        code_bad, err_out = ws_run_code(client_a, "java", "Main.java", bad_java)
+        assert code_bad != 0 and "error:" in err_out
+
+        good_java = [{"path": "Main.java", "content": "public class Main { public static void main(String[] a) { System.out.println(\"Fixed!\"); } }"}]
+        for _ in range(2):
+            code_ok, ok_out = ws_run_code(client_a, "java", "Main.java", good_java)
+            assert code_ok == 0 and "Fixed!" in ok_out
+
+        # 7f. Verify _wrap_command_in_sandbox NEVER calls os.chmod/os.chown (prevents EPERM on .class files)
+        #     and verify temporary workdirs are cleaned up.
+        temp_root = Path(tempfile.gettempdir())
+        before_tmp = {p.name for p in temp_root.glob("codz_*")}
+        orig_chmod = os.chmod
+        chmod_calls_in_wrap = []
+        sample_dir = _tmp_dir / "perm_check"
+        sample_dir.mkdir(exist_ok=True)
+        (sample_dir / "Main.java").write_text("class Main {}", encoding="utf-8")
+        out_sub = sample_dir / "_out"
+        out_sub.mkdir(exist_ok=True)
+        (out_sub / "Main.class").write_bytes(b"fakeclass")
+
+        runner._prepare_workspace_permissions(sample_dir, out_dir=out_sub)
+        try:
+            def _spy_chmod(p, mode, *args, **kwargs):
+                chmod_calls_in_wrap.append(str(p))
+                return orig_chmod(p, mode, *args, **kwargs)
+            os.chmod = _spy_chmod
+            runner._wrap_command_in_sandbox(["java", "-cp", "_out", "Main"], sample_dir, 10, False)
+            assert len(chmod_calls_in_wrap) == 0, f"_wrap_command_in_sandbox must not chmod: {chmod_calls_in_wrap}"
+        finally:
+            os.chmod = orig_chmod
+
+        after_tmp = {p.name for p in temp_root.glob("codz_*")}
+        assert after_tmp == before_tmp, f"Temp dirs leaked: {after_tmp - before_tmp}"
+
+        # 7g. Path traversal blocked
         r_trav = client_a.post(
             "/api/run",
             headers=csrf_headers(client_a),
@@ -320,7 +369,7 @@ def run_all_tests():
         )
         assert r_trav.status_code == 400
 
-        # Fail-closed sandbox verification when strict_sandbox=True without Linux bwrap
+        # 7h. Fail-closed sandbox verification when strict_sandbox=True without Linux bwrap
         orig_strict = runner.settings.strict_sandbox
         runner.settings.strict_sandbox = True
         try:
@@ -332,7 +381,7 @@ def run_all_tests():
             assert r_sb.status_code == 503, f"Expected fail-closed 503, got {r_sb.status_code}"
         finally:
             runner.settings.strict_sandbox = orig_strict
-        print("[PASS] Java & Python WS execution, path traversal block, and fail-closed sandbox check")
+        print("[PASS] Java (single/multi-file/packages/Scanner/repeat/error-recovery), Python, permission isolation, cleanup, path traversal & fail-closed sandbox")
 
         # 8. Account deletion
         r_del = client_b.request(

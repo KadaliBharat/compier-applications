@@ -31,6 +31,8 @@ echo "=== [2/8] Creating dedicated unprivileged sandbox user (${RUNNER_USER}) ==
 if ! id -u "${RUNNER_USER}" >/dev/null 2>&1; then
   useradd --system --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin "${RUNNER_USER}"
 fi
+# Add www-data to codzrunner group so www-data can prepare 0750/2770 workspaces and clean _out without chmod 777
+usermod -a -G "${RUNNER_USER}" www-data
 
 cat > /etc/sudoers.d/codzrunner <<'EOF'
 www-data ALL=(codzrunner) NOPASSWD: /usr/bin/bwrap
