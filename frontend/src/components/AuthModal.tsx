@@ -198,15 +198,16 @@ export const AuthModal: React.FC<AuthModalProps> = ({
               <pre className="p-4 font-mono text-[12px] leading-relaxed text-slate-300 overflow-hidden">
                 <span className="text-violet-400">public class</span>{" "}
                 <span className="text-cyan-300">Main</span> {"{\n"}
-                {"  "}
+                {"    "}
                 <span className="text-violet-400">public static void</span>{" "}
                 <span className="text-indigo-300">main</span>(String[] args) {"{\n"}
-                {"    "}System.out.println(
-                <span className="text-emerald-300">"6! = "</span> + factorial(6));{"\n"}
-                {"  }\n}"}
+                {"        "}System.out.println(<span className="text-emerald-300">"Hello, World!"</span>);{"\n"}
+                {"        "}System.out.println(<span className="text-emerald-300">"Welcome to Codz!"</span>);{"\n"}
+                {"    }\n}"}
               </pre>
-              <div className="border-t border-white/[0.07] bg-emerald-500/[0.04] px-4 py-2 font-mono text-[11px] text-emerald-300">
-                &gt; 6! = 720
+              <div className="border-t border-white/[0.07] bg-emerald-500/[0.04] px-4 py-2 font-mono text-[11px] leading-relaxed text-emerald-300">
+                <div>&gt; Hello, World!</div>
+                <div>&gt; Welcome to Codz!</div>
               </div>
             </div>
           </div>

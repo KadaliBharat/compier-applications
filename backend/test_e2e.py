@@ -504,12 +504,15 @@ def run_all_tests():
         # Old session was revoked on password reset
         assert client_a.get("/api/auth/me").status_code == 401
 
-        # Invalid password rejected
+        # Invalid password & invalid email format rejected cleanly
         assert anon.post("/api/auth/login", json={"email": "alice@gmail.com", "password": "wrong"}).status_code == 401
+        assert anon.post("/api/auth/login", json={"email": "not-an-email", "password": "wrong"}).status_code == 422
 
-        # Login with new password succeeds
-        r_login = client_a.post("/api/auth/login", json={"email": "alice@gmail.com", "password": "ResetPassword999"})
+        # Case-insensitive email login with new password succeeds & sets HttpOnly + SameSite cookies
+        r_login = client_a.post("/api/auth/login", json={"email": "Alice@Gmail.Com", "password": "ResetPassword999"})
         assert r_login.status_code == 200
+        set_cookie_hdrs = " | ".join(r_login.headers.get_list("set-cookie")).lower()
+        assert "codz_session=" in set_cookie_hdrs and "httponly" in set_cookie_hdrs and "samesite=lax" in set_cookie_hdrs
         print("[PASS] Email verification, SMTP unconfigured/fail 503, real SMTP reset, expiry/replay/session-revocation & login")
 
         # 5. Persistence, Nested Folders, Rename, Delete, Bulk Upload, Guest Import, ZIP Export
@@ -642,9 +645,30 @@ def run_all_tests():
                         break
                 return exit_code, "".join(out)
 
-        # 7a. Python Hello World + input() + multi-file import
-        py_files = [f for f in PYTHON_STARTER_FILES if not f["is_folder"]]
-        code, py_out = ws_run_code(client_a, "python", "main.py", py_files, ("What is your name?", "Alice\n"))
+        # 7a. Fresh Hello World starter projects (Python & Java) + execution without input
+        r_new_py = client_a.post(
+            "/api/projects",
+            headers=csrf_headers(client_a),
+            json={"name": "Fresh Hello Py", "language": "python"},
+        )
+        assert r_new_py.status_code == 201
+        fresh_py_nodes = r_new_py.json()["nodes"]
+        assert [(n["path"], n["is_folder"]) for n in fresh_py_nodes] == [("main.py", False)]
+        code, py_hello_out = ws_run_code(
+            client_a,
+            "python",
+            "main.py",
+            [{"path": n["path"], "content": n["content"]} for n in fresh_py_nodes if not n["is_folder"]],
+        )
+        assert code == 0 and "Hello, World!" in py_hello_out and "Welcome to Codz Python!" in py_hello_out
+
+        # Python interactive input() + multi-file import
+        py_multi_files = [
+            {"path": "utils/__init__.py", "content": ""},
+            {"path": "utils/calc.py", "content": "def fib(n): return [0, 1, 1, 2, 3, 5, 8, 13][:n]"},
+            {"path": "main.py", "content": "from utils.calc import fib\nn = input('What is your name? ')\nprint(f'Hello, {n}!', fib(8))"},
+        ]
+        code, py_out = ws_run_code(client_a, "python", "main.py", py_multi_files, ("What is your name?", "Alice\n"))
         assert code == 0 and "Hello, Alice!" in py_out and "[0, 1, 1, 2, 3, 5, 8, 13]" in py_out
 
         # Python Hello World + stdlib imports via REST
@@ -667,9 +691,36 @@ def run_all_tests():
         code, p17_out = ws_run_code(client_a, "java", "java/operators programs/arthimatic operations/Program17.java", prog17_files)
         assert code == 0 and "Hello Program17" in p17_out, f"Program17 failed: {p17_out}"
 
-        # 7c. Multiple Java source files + Multiple classes + Scanner input
-        java_files = [f for f in JAVA_STARTER_FILES if not f["is_folder"]]
-        code, j_out = ws_run_code(client_a, "java", "src/Main.java", java_files, ("factorial:", "6\n"))
+        # 7c. Fresh Java Hello World project (contains ONLY src/ and src/Main.java) + multi-file Scanner test
+        r_new_java = client_a.post(
+            "/api/projects",
+            headers=csrf_headers(client_a),
+            json={"name": "Fresh Hello Java", "language": "java"},
+        )
+        assert r_new_java.status_code == 201
+        fresh_java_nodes = r_new_java.json()["nodes"]
+        assert [(n["path"], n["is_folder"]) for n in fresh_java_nodes] == [("src", True), ("src/Main.java", False)]
+        code, java_hello_out = ws_run_code(
+            client_a,
+            "java",
+            "src/Main.java",
+            [{"path": n["path"], "content": n["content"]} for n in fresh_java_nodes if not n["is_folder"]],
+        )
+        assert code == 0 and "Hello, World!" in java_hello_out and "Welcome to Codz Java!" in java_hello_out
+
+        # Existing saved project files remained untouched after creating fresh projects
+        still_intact = client_a.get(f"/api/projects/{java_proj['id']}").json()
+        assert any(
+            n["path"] == "dsa/sorting/QuickSort.java" and "/* persisted */" in n["content"]
+            for n in still_intact["nodes"]
+        )
+
+        # Multiple Java classes + Scanner input
+        java_multi_files = [
+            {"path": "src/Helper.java", "content": "public class Helper { static long fact(int n) { return n <= 1 ? 1 : n * fact(n - 1); } }"},
+            {"path": "src/Main.java", "content": "import java.util.Scanner;\npublic class Main { public static void main(String[] a) { System.out.println(\"n:\"); System.out.flush(); int n = new Scanner(System.in).nextInt(); System.out.println(n + \"! = \" + Helper.fact(n)); } }"},
+        ]
+        code, j_out = ws_run_code(client_a, "java", "src/Main.java", java_multi_files, ("n:", "6\n"))
         assert code == 0 and "6! = 720" in j_out
 
         # 7d. Java package declarations across multiple files

@@ -12,6 +12,7 @@ import jwt
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, WebSocket, status
 from fastapi.responses import RedirectResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from .config import get_settings
@@ -321,7 +322,7 @@ def auth_providers(request: Request, response: Response):
 def register_with_email(body: EmailRegisterRequest, request: Request, response: Response, db: Session = Depends(get_db)):
     check_rate_limit(f"register:{client_ip(request)}", max_requests=10, window_seconds=300)
     normalized_email = body.email.strip().lower()
-    if db.query(User).filter(User.email == normalized_email).first():
+    if db.query(User).filter(func.lower(User.email) == normalized_email).first():
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="An account with this email already exists")
 
     uname = unique_username(db, normalized_email.split("@")[0])
@@ -360,7 +361,7 @@ def login_with_email(body: EmailLoginRequest, request: Request, response: Respon
     check_rate_limit(f"login:{ip}", max_requests=15, window_seconds=300)
 
     normalized_email = body.email.strip().lower()
-    user = db.query(User).filter(User.email == normalized_email).first()
+    user = db.query(User).filter(func.lower(User.email) == normalized_email).first()
     if not user or not user.password_hash or not verify_password(body.password, user.password_hash):
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid email or password")
 
@@ -447,7 +448,7 @@ def forgot_password(body: ForgotPasswordRequest, request: Request, db: Session =
         )
 
     normalized_email = body.email.strip().lower()
-    user = db.query(User).filter(User.email == normalized_email).first()
+    user = db.query(User).filter(func.lower(User.email) == normalized_email).first()
     if user:
         now = datetime.now(timezone.utc)
         db.query(AuthToken).filter(

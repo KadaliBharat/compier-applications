@@ -1,34 +1,13 @@
 import { FileNode, Language, Project } from "./types";
 
 export const GUEST_PYTHON_NODES: FileNode[] = [
-  { id: "g-py-folder", path: "utils", name: "utils", is_folder: true, content: "" },
-  { id: "g-py-init", path: "utils/__init__.py", name: "__init__.py", is_folder: false, content: "" },
-  {
-    id: "g-py-helper",
-    path: "utils/math_helpers.py",
-    name: "math_helpers.py",
-    is_folder: false,
-    content: `def fibonacci(n: int) -> list[int]:
-    """Return the first n Fibonacci numbers."""
-    seq = []
-    a, b = 0, 1
-    for _ in range(max(0, n)):
-        seq.append(a)
-        a, b = b, a + b
-    return seq
-`,
-  },
   {
     id: "g-py-main",
     path: "main.py",
     name: "main.py",
     is_folder: false,
-    content: `from utils.math_helpers import fibonacci
-
-print("Welcome to Codz Python Compiler!")
-name = input("Enter your name: ")
-print(f"Hello, {name}! First 8 Fibonacci numbers:")
-print(fibonacci(8))
+    content: `print("Hello, World!")
+print("Welcome to Codz Python!")
 `,
   },
 ];
@@ -40,45 +19,10 @@ export const GUEST_JAVA_NODES: FileNode[] = [
     path: "src/Main.java",
     name: "Main.java",
     is_folder: false,
-    content: `import java.util.Scanner;
-
-public class Main {
+    content: `public class Main {
     public static void main(String[] args) {
-        Greeter greeter = new Greeter("Codz Learner");
-        greeter.greet();
-
-        Scanner scanner = new Scanner(System.in);
-        System.out.print("Enter a number for factorial: ");
-        if (scanner.hasNextInt()) {
-            int n = scanner.nextInt();
-            System.out.println(n + "! = " + factorial(n));
-        } else {
-            System.out.println("Tip: Type a number in the Console or Stdin tab!");
-        }
-        scanner.close();
-    }
-
-    static long factorial(int n) {
-        if (n <= 1) return 1;
-        return n * factorial(n - 1);
-    }
-}
-`,
-  },
-  {
-    id: "g-java-greeter",
-    path: "src/Greeter.java",
-    name: "Greeter.java",
-    is_folder: false,
-    content: `public class Greeter {
-    private final String name;
-
-    public Greeter(String name) {
-        this.name = name;
-    }
-
-    public void greet() {
-        System.out.println("Hello, " + name + "! Welcome to Codz Java Compiler.");
+        System.out.println("Hello, World!");
+        System.out.println("Welcome to Codz Java!");
     }
 }
 `,

@@ -11,6 +11,46 @@ export function setCsrfToken(token: string): void {
   if (token) cachedCsrfToken = token;
 }
 
+export class ApiError extends Error {
+  status: number;
+  constructor(message: string, status: number) {
+    super(message);
+    this.name = "ApiError";
+    this.status = status;
+  }
+}
+
+function mapHttpErrorMessage(path: string, status: number, serverDetail?: string): string {
+  const cleanDetail = (serverDetail || "").trim();
+  if (status === 502 || status === 504) {
+    return "Unable to connect to the server. Please try again.";
+  }
+  if (status === 503) {
+    return cleanDetail && !cleanDetail.startsWith("<")
+      ? cleanDetail
+      : "Unable to connect to the server. Please try again.";
+  }
+  if (status >= 500) {
+    return "Something went wrong. Please try again later.";
+  }
+  if (status === 401 && path === "/api/auth/login") {
+    return "Incorrect email or password.";
+  }
+  if (status === 409 && path === "/api/auth/register") {
+    return "An account with this email already exists.";
+  }
+  if (cleanDetail && !cleanDetail.startsWith("<")) {
+    return cleanDetail;
+  }
+  if (status === 401) {
+    return "Please sign in to continue.";
+  }
+  if (status === 422) {
+    return "Please enter valid information and try again.";
+  }
+  return "Something went wrong. Please try again later.";
+}
+
 async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
   const method = (options.method || "GET").toUpperCase();
   const headers: Record<string, string> = {
@@ -25,25 +65,54 @@ async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
     }
   }
 
-  const res = await fetch(path, {
-    ...options,
-    credentials: "include",
-    headers,
-  });
+  let res: Response;
+  const maxAttempts = method === "GET" ? 2 : 1;
+  let lastNetworkErr: unknown = null;
+  let response: Response | null = null;
+
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    try {
+      response = await fetch(path, {
+        ...options,
+        credentials: "include",
+        headers,
+      });
+      break;
+    } catch (err) {
+      lastNetworkErr = err;
+      if (attempt < maxAttempts) {
+        await new Promise((r) => setTimeout(r, 250));
+      }
+    }
+  }
+
+  if (!response) {
+    const isOffline = typeof navigator !== "undefined" && navigator.onLine === false;
+    throw new ApiError(
+      isOffline
+        ? "Network connection failed. Please check your connection."
+        : "Unable to connect to the server. Please try again.",
+      0
+    );
+  }
+  res = response;
 
   if (!res.ok) {
-    let detail = `Request failed (${res.status})`;
+    let rawDetail = "";
     try {
-      const data = await res.json();
-      if (typeof data.detail === "string") {
-        detail = data.detail;
-      } else if (Array.isArray(data.detail) && data.detail[0]?.msg) {
-        detail = data.detail[0].msg;
+      const contentType = res.headers.get("content-type") || "";
+      if (contentType.includes("application/json")) {
+        const data = await res.json();
+        if (typeof data.detail === "string") {
+          rawDetail = data.detail;
+        } else if (Array.isArray(data.detail) && data.detail[0]?.msg) {
+          rawDetail = data.detail[0].msg;
+        }
       }
     } catch {
-      // ignore non-json
+      // ignore non-json responses (e.g. proxy HTML error pages)
     }
-    throw new Error(detail);
+    throw new ApiError(mapHttpErrorMessage(path, res.status, rawDetail), res.status);
   }
 
   if (res.status === 204) {

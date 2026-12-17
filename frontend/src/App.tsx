@@ -413,8 +413,16 @@ export default function App() {
     setAuthModalOpen(false);
     setUser(authedUser);
     pendingSavesRef.current.clear();
-    await loadAuthenticatedWorkspace();
-    showToast(`Signed in as ${authedUser.name}`);
+    try {
+      await loadAuthenticatedWorkspace();
+      showToast(`Signed in as ${authedUser.name}`);
+    } catch (err) {
+      showToast(
+        err instanceof Error
+          ? err.message
+          : "Signed in, but could not load your workspace. Refresh to retry."
+      );
+    }
   };
 
   const handleLogout = async () => {
