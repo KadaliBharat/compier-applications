@@ -6,10 +6,14 @@ import {
   CheckCircle2,
   Code2,
   Eye,
+  FileCode2,
+  Folder,
   FolderKanban,
   KeyRound,
   LayoutDashboard,
+  Lock,
   LogOut,
+  Mail,
   RefreshCw,
   Search,
   Settings,
@@ -23,6 +27,8 @@ import {
 import { api } from "../api";
 import {
   AdminDashboardData,
+  AdminFileContentData,
+  AdminProjectNodeItem,
   AdminUserDetailData,
   AdminUserItem,
   User,
@@ -31,6 +37,7 @@ import {
 import {
   detectBrowserTimezone,
   formatActivityItem,
+  formatAuditActionLabel,
   formatAuthEventLabel,
   formatLocalDateTime,
   formatRelativeTime,
@@ -75,6 +82,13 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const [detailLoading, setDetailLoading] = useState(false);
   const [selectedDetail, setSelectedDetail] = useState<AdminUserDetailData | null>(null);
   const [detailModalOpen, setDetailModalOpen] = useState(false);
+  const [securityBusy, setSecurityBusy] = useState(false);
+  const [inspectedProjectId, setInspectedProjectId] = useState<string | null>(null);
+  const [projectNodes, setProjectNodes] = useState<AdminProjectNodeItem[]>([]);
+  const [nodesLoading, setNodesLoading] = useState(false);
+  const [inspectedFile, setInspectedFile] = useState<AdminFileContentData | null>(null);
+  const [fileLoading, setFileLoading] = useState(false);
+  const [logsSubTab, setLogsSubTab] = useState<"auth" | "audit">("auth");
 
   // Project Overview search filter
   const [projSearch, setProjSearch] = useState("");
@@ -120,6 +134,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     setDetailModalOpen(true);
     setDetailLoading(true);
     setSelectedDetail(null);
+    setInspectedProjectId(null);
+    setProjectNodes([]);
+    setInspectedFile(null);
     try {
       const res = await api.getAdminUserDetails(userId);
       setSelectedDetail(res);
@@ -128,6 +145,60 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       setDetailModalOpen(false);
     } finally {
       setDetailLoading(false);
+    }
+  };
+
+  const handleInspectProject = async (userId: string, projectId: string) => {
+    if (inspectedProjectId === projectId) {
+      setInspectedProjectId(null);
+      setProjectNodes([]);
+      setInspectedFile(null);
+      return;
+    }
+    setInspectedProjectId(projectId);
+    setInspectedFile(null);
+    setNodesLoading(true);
+    try {
+      const nodes = await api.inspectAdminProjectNodes(userId, projectId);
+      setProjectNodes(nodes);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to inspect project files");
+    } finally {
+      setNodesLoading(false);
+    }
+  };
+
+  const handleViewSupportFile = async (userId: string, projectId: string, nodeId: string) => {
+    setFileLoading(true);
+    try {
+      const content = await api.inspectAdminFileContent(userId, projectId, nodeId);
+      setInspectedFile(content);
+      const refreshed = await api.getAdminUserDetails(userId);
+      setSelectedDetail(refreshed);
+      await loadAdminData();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to read file content");
+    } finally {
+      setFileLoading(false);
+    }
+  };
+
+  const handleAdminSecurityAction = async (
+    actionFn: () => Promise<{ message: string; user: AdminUserItem }>
+  ) => {
+    if (!selectedDetail) return;
+    setSecurityBusy(true);
+    setError(null);
+    try {
+      const res = await actionFn();
+      flash(res.message);
+      const refreshed = await api.getAdminUserDetails(selectedDetail.user.id);
+      setSelectedDetail(refreshed);
+      await loadAdminData();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Security action failed");
+    } finally {
+      setSecurityBusy(false);
     }
   };
 
@@ -341,7 +412,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   </div>
 
                   {/* Platform KPI Cards */}
-                  <div className="grid grid-cols-2 lg:grid-cols-5 gap-3.5">
+                  <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3.5">
                     <button type="button" onClick={() => setTab("users")} className="text-left focus:outline-none">
                       <SurfaceCard hover className="p-4 h-full">
                         <div className="flex items-center justify-between text-slate-400 mb-2">
@@ -404,10 +475,21 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                       </SurfaceCard>
                     </button>
 
+                    <button type="button" onClick={() => setTab("projects")} className="text-left focus:outline-none">
+                      <SurfaceCard hover className="p-4 h-full">
+                        <div className="flex items-center justify-between text-slate-400 mb-2">
+                          <span className="text-[11px] font-medium uppercase tracking-wider">Saved Files</span>
+                          <FileCode2 className="h-4 w-4 text-violet-400" />
+                        </div>
+                        <div className="text-2xl font-bold text-white">{data.stats.total_files}</div>
+                        <div className="mt-1 text-[11px] text-slate-400">Across user projects</div>
+                      </SurfaceCard>
+                    </button>
+
                     <button
                       type="button"
                       onClick={() => setTab("analytics")}
-                      className="text-left focus:outline-none col-span-2 lg:col-span-1"
+                      className="text-left focus:outline-none"
                     >
                       <SurfaceCard hover className="p-4 h-full">
                         <div className="flex items-center justify-between text-slate-400 mb-2">
@@ -615,13 +697,19 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                                 </div>
                               </td>
                               <td className="px-4 py-3 whitespace-nowrap">
-                                <div className="flex items-center gap-1.5">
+                                <div className="flex items-center gap-1.5 flex-wrap">
                                   <Badge tone={u.role === "admin" ? "amber" : "cyan"}>
                                     {u.role.toUpperCase()}
                                   </Badge>
                                   <Badge tone={u.is_active ? "emerald" : "rose"}>
                                     {u.is_active ? "Active" : "Disabled"}
                                   </Badge>
+                                  {u.password_reset_pending && (
+                                    <Badge tone="amber">Reset Pending</Badge>
+                                  )}
+                                  {u.must_change_password && (
+                                    <Badge tone="rose">Pw Update Req</Badge>
+                                  )}
                                 </div>
                               </td>
                               <td className="px-4 py-3 text-slate-400 whitespace-nowrap">
@@ -634,7 +722,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                                 {u.last_activity_at ? formatRelativeTime(u.last_activity_at) : "—"}
                               </td>
                               <td className="px-4 py-3 whitespace-nowrap">
-                                <div className="font-semibold text-white">{u.project_count} total</div>
+                                <div className="font-semibold text-white">
+                                  {u.project_count} projects · {u.file_count} files
+                                </div>
                                 <div className="text-[10px] text-slate-400">
                                   {u.java_projects} Java · {u.python_projects} Python
                                 </div>
@@ -796,58 +886,137 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               {/* LOGIN & ACTIVITY LOGS TAB */}
               {tab === "logs" && (
                 <SurfaceCard className="overflow-hidden animate-fade-in">
-                  <div className="p-4 sm:p-5 border-b border-white/[0.07]">
-                    <h2 className="text-base font-semibold text-white">Login &amp; Security Audit History</h2>
-                    <p className="text-xs text-slate-400">
-                      Successful logins, failed sign-in attempts, and logouts across accounts. Passwords and tokens are never stored.
-                    </p>
+                  <div className="p-4 sm:p-5 border-b border-white/[0.07] flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                    <div>
+                      <h2 className="text-base font-semibold text-white">
+                        {logsSubTab === "auth"
+                          ? "Login & Authentication History"
+                          : "Administrator Action Audit Trail"}
+                      </h2>
+                      <p className="text-xs text-slate-400">
+                        {logsSubTab === "auth"
+                          ? "Successful logins, failed sign-in attempts, and logouts. Passwords and tokens are never stored."
+                          : "Audited administrative actions including logins, user views, role/status updates, security controls, and support file inspections."}
+                      </p>
+                    </div>
+                    <div className="flex items-center gap-1 rounded-xl border border-white/10 bg-white/[0.03] p-1 text-xs shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => setLogsSubTab("auth")}
+                        className={`px-3 py-1 rounded-lg font-medium transition ${
+                          logsSubTab === "auth" ? "bg-indigo-600 text-white" : "text-slate-400 hover:text-white"
+                        }`}
+                      >
+                        Login History ({data.recent_auth_events.length})
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setLogsSubTab("audit")}
+                        className={`px-3 py-1 rounded-lg font-medium transition ${
+                          logsSubTab === "audit" ? "bg-amber-600 text-white" : "text-slate-400 hover:text-white"
+                        }`}
+                      >
+                        Admin Audit ({data.audit_logs.length})
+                      </button>
+                    </div>
                   </div>
-                  <div className="overflow-x-auto">
-                    <table className="w-full text-left text-xs">
-                      <thead className="bg-white/[0.02] text-[11px] uppercase tracking-wider text-slate-400 border-b border-white/[0.07]">
-                        <tr>
-                          <th className="px-4 py-3 font-semibold">Date &amp; Time</th>
-                          <th className="px-4 py-3 font-semibold">Event</th>
-                          <th className="px-4 py-3 font-semibold">Account</th>
-                          <th className="px-4 py-3 font-semibold">Device / Browser</th>
-                          <th className="px-4 py-3 font-semibold">Source IP</th>
-                          <th className="px-4 py-3 font-semibold">Result</th>
-                        </tr>
-                      </thead>
-                      <tbody className="divide-y divide-white/[0.06]">
-                        {data.recent_auth_events.map((ev) => (
-                          <tr key={ev.id} className="hover:bg-white/[0.02]">
-                            <td className="px-4 py-3 text-slate-300 whitespace-nowrap">
-                              {formatLocalDateTime(ev.created_at, tz)}
-                            </td>
-                            <td className="px-4 py-3 font-medium text-white">
-                              {formatAuthEventLabel(ev.event_type)}
-                            </td>
-                            <td className="px-4 py-3 text-slate-300">
-                              {ev.email || ev.username || "—"}
-                              {ev.failure_reason && (
-                                <div className="text-[10px] text-rose-400">{ev.failure_reason}</div>
-                              )}
-                            </td>
-                            <td className="px-4 py-3 text-slate-300">{summarizeDevice(ev.user_agent)}</td>
-                            <td className="px-4 py-3 font-mono text-[11px] text-slate-400">{ev.ip_address}</td>
-                            <td className="px-4 py-3">
-                              <Badge tone={ev.success ? "emerald" : "rose"}>
-                                {ev.success ? "Successful" : "Failed"}
-                              </Badge>
-                            </td>
-                          </tr>
-                        ))}
-                        {data.recent_auth_events.length === 0 && (
+                  {logsSubTab === "auth" ? (
+                    <div className="overflow-x-auto">
+                      <table className="w-full text-left text-xs">
+                        <thead className="bg-white/[0.02] text-[11px] uppercase tracking-wider text-slate-400 border-b border-white/[0.07]">
                           <tr>
-                            <td colSpan={6} className="px-4 py-10 text-center text-slate-500">
-                              Login history not available before tracking was enabled.
-                            </td>
+                            <th className="px-4 py-3 font-semibold">Date &amp; Time</th>
+                            <th className="px-4 py-3 font-semibold">Event</th>
+                            <th className="px-4 py-3 font-semibold">Account</th>
+                            <th className="px-4 py-3 font-semibold">Device / Browser</th>
+                            <th className="px-4 py-3 font-semibold">Source IP</th>
+                            <th className="px-4 py-3 font-semibold">Result</th>
                           </tr>
-                        )}
-                      </tbody>
-                    </table>
-                  </div>
+                        </thead>
+                        <tbody className="divide-y divide-white/[0.06]">
+                          {data.recent_auth_events.map((ev) => (
+                            <tr key={ev.id} className="hover:bg-white/[0.02]">
+                              <td className="px-4 py-3 text-slate-300 whitespace-nowrap">
+                                {formatLocalDateTime(ev.created_at, tz)}
+                              </td>
+                              <td className="px-4 py-3 font-medium text-white">
+                                {formatAuthEventLabel(ev.event_type)}
+                              </td>
+                              <td className="px-4 py-3 text-slate-300">
+                                {ev.email || ev.username || "—"}
+                                {ev.failure_reason && (
+                                  <div className="text-[10px] text-rose-400">{ev.failure_reason}</div>
+                                )}
+                              </td>
+                              <td className="px-4 py-3 text-slate-300">{summarizeDevice(ev.user_agent)}</td>
+                              <td className="px-4 py-3 font-mono text-[11px] text-slate-400">{ev.ip_address}</td>
+                              <td className="px-4 py-3">
+                                <Badge tone={ev.success ? "emerald" : "rose"}>
+                                  {ev.success ? "Successful" : "Failed"}
+                                </Badge>
+                              </td>
+                            </tr>
+                          ))}
+                          {data.recent_auth_events.length === 0 && (
+                            <tr>
+                              <td colSpan={6} className="px-4 py-10 text-center text-slate-500">
+                                Login history not available before tracking was enabled.
+                              </td>
+                            </tr>
+                          )}
+                        </tbody>
+                      </table>
+                    </div>
+                  ) : (
+                    <div className="overflow-x-auto">
+                      <table className="w-full text-left text-xs">
+                        <thead className="bg-white/[0.02] text-[11px] uppercase tracking-wider text-slate-400 border-b border-white/[0.07]">
+                          <tr>
+                            <th className="px-4 py-3 font-semibold">Date &amp; Time</th>
+                            <th className="px-4 py-3 font-semibold">Administrator</th>
+                            <th className="px-4 py-3 font-semibold">Action</th>
+                            <th className="px-4 py-3 font-semibold">Affected User</th>
+                            <th className="px-4 py-3 font-semibold">Details</th>
+                            <th className="px-4 py-3 font-semibold">Result</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-white/[0.06]">
+                          {data.audit_logs.map((al) => (
+                            <tr key={al.id} className="hover:bg-white/[0.02]">
+                              <td className="px-4 py-3 text-slate-300 whitespace-nowrap">
+                                {formatLocalDateTime(al.created_at, tz)}
+                              </td>
+                              <td className="px-4 py-3 text-amber-300 font-medium whitespace-nowrap">
+                                {al.admin_username ? `@${al.admin_username}` : "System"}
+                              </td>
+                              <td className="px-4 py-3 font-medium text-white whitespace-nowrap">
+                                {formatAuditActionLabel(al.action)}
+                              </td>
+                              <td className="px-4 py-3 text-slate-300 whitespace-nowrap">
+                                {al.target_username ? `@${al.target_username}` : "—"}
+                              </td>
+                              <td className="px-4 py-3 text-slate-400 max-w-md">
+                                <div>{al.details}</div>
+                                <div className="text-[10px] text-slate-500 font-mono">IP: {al.ip_address}</div>
+                              </td>
+                              <td className="px-4 py-3 whitespace-nowrap">
+                                <Badge tone={al.result === "failed" ? "rose" : "emerald"}>
+                                  {al.result === "failed" ? "Failed" : "Success"}
+                                </Badge>
+                              </td>
+                            </tr>
+                          ))}
+                          {data.audit_logs.length === 0 && (
+                            <tr>
+                              <td colSpan={6} className="px-4 py-10 text-center text-slate-500">
+                                No administrative audit events recorded yet.
+                              </td>
+                            </tr>
+                          )}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
                 </SurfaceCard>
               )}
 
@@ -1035,32 +1204,212 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               )}
             </div>
 
-            {/* User Projects */}
+            {/* Account Password Security & Session Controls (Never reveals passwords) */}
+            <div className="rounded-2xl border border-white/10 bg-white/[0.02] p-4 space-y-3">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                <h4 className="text-xs font-semibold uppercase tracking-wider text-slate-300 flex items-center gap-1.5">
+                  <Lock className="h-3.5 w-3.5 text-cyan-400" /> Account Security &amp; Password Controls
+                </h4>
+                <span className="text-[10px] text-slate-500">
+                  Stored securely with one-way bcrypt hashing · passwords are never revealed
+                </span>
+              </div>
+
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs">
+                <div className="rounded-xl border border-white/[0.06] bg-white/[0.02] p-2.5">
+                  <div className="text-[10px] text-slate-500">Password Updated</div>
+                  <div className="font-medium text-slate-200 mt-0.5">
+                    {selectedDetail.user.password_changed_at
+                      ? formatLocalDateTime(selectedDetail.user.password_changed_at, tz)
+                      : "Not recorded"}
+                  </div>
+                </div>
+                <div className="rounded-xl border border-white/[0.06] bg-white/[0.02] p-2.5">
+                  <div className="text-[10px] text-slate-500">Reset Email Pending</div>
+                  <div className="font-medium text-slate-200 mt-0.5">
+                    {selectedDetail.user.password_reset_pending ? "Yes (active token)" : "No"}
+                  </div>
+                </div>
+                <div className="rounded-xl border border-white/[0.06] bg-white/[0.02] p-2.5">
+                  <div className="text-[10px] text-slate-500">Next-Login Change</div>
+                  <div className="font-medium text-slate-200 mt-0.5">
+                    {selectedDetail.user.must_change_password ? "Required" : "Not required"}
+                  </div>
+                </div>
+                <div className="rounded-xl border border-white/[0.06] bg-white/[0.02] p-2.5">
+                  <div className="text-[10px] text-slate-500">Active Sessions</div>
+                  <div className="font-medium text-slate-200 mt-0.5">
+                    {selectedDetail.user.active_session_count} device(s)
+                  </div>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2 pt-1">
+                <Button
+                  variant="secondary"
+                  size="xs"
+                  disabled={securityBusy || !selectedDetail.user.email}
+                  onClick={() =>
+                    handleAdminSecurityAction(() =>
+                      api.triggerAdminPasswordReset(selectedDetail.user.id)
+                    )
+                  }
+                >
+                  <Mail className="h-3.5 w-3.5 text-cyan-400" />
+                  Trigger Password Reset Email
+                </Button>
+                <Button
+                  variant="secondary"
+                  size="xs"
+                  disabled={securityBusy}
+                  onClick={() =>
+                    handleAdminSecurityAction(() =>
+                      api.forceAdminPasswordChange(
+                        selectedDetail.user.id,
+                        !selectedDetail.user.must_change_password
+                      )
+                    )
+                  }
+                >
+                  <KeyRound className="h-3.5 w-3.5 text-amber-400" />
+                  {selectedDetail.user.must_change_password
+                    ? "Clear Forced Pw Change"
+                    : "Require Pw Change on Next Login"}
+                </Button>
+                {selectedDetail.user.id !== currentUser.id && (
+                  <Button
+                    variant="danger"
+                    size="xs"
+                    disabled={securityBusy || selectedDetail.user.active_session_count === 0}
+                    onClick={() =>
+                      handleAdminSecurityAction(() =>
+                        api.revokeAdminUserSessions(selectedDetail.user.id)
+                      )
+                    }
+                  >
+                    Revoke Active Sessions
+                  </Button>
+                )}
+              </div>
+            </div>
+
+            {/* User Projects & Administrative File Inspection */}
             <div className="space-y-2">
-              <h4 className="text-xs font-semibold uppercase tracking-wider text-slate-300">
-                Projects ({selectedDetail.projects.length})
-              </h4>
+              <div className="flex items-center justify-between">
+                <h4 className="text-xs font-semibold uppercase tracking-wider text-slate-300">
+                  Projects &amp; Files ({selectedDetail.projects.length} projects · {selectedDetail.user.file_count} files)
+                </h4>
+                <span className="text-[10px] text-slate-500">Support inspection actions are audit-logged</span>
+              </div>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                 {selectedDetail.projects.map((p) => (
                   <div
                     key={p.id}
-                    className="rounded-xl border border-white/[0.07] bg-white/[0.02] px-3 py-2 text-xs flex items-center justify-between"
+                    className={`rounded-xl border px-3 py-2 text-xs flex items-center justify-between transition ${
+                      inspectedProjectId === p.id
+                        ? "border-indigo-500/50 bg-indigo-500/[0.07]"
+                        : "border-white/[0.07] bg-white/[0.02]"
+                    }`}
                   >
                     <div className="min-w-0 pr-2">
                       <div className="font-semibold text-white truncate">{p.name}</div>
                       <div className="text-[11px] text-slate-400">
-                        {p.language.toUpperCase()} · {p.file_count} files · {p.folder_count} folders
+                        {p.language.toUpperCase()} · {p.file_count} files · {p.folder_count} folders ·{" "}
+                        {formatRelativeTime(p.updated_at)}
                       </div>
                     </div>
-                    <span className="text-[10px] text-slate-500 shrink-0">
-                      {formatRelativeTime(p.updated_at)}
-                    </span>
+                    <Button
+                      variant="secondary"
+                      size="xs"
+                      onClick={() => handleInspectProject(selectedDetail.user.id, p.id)}
+                    >
+                      {inspectedProjectId === p.id ? "Hide Files" : "Inspect Files"}
+                    </Button>
                   </div>
                 ))}
                 {selectedDetail.projects.length === 0 && (
                   <p className="text-xs text-slate-500">No saved projects.</p>
                 )}
               </div>
+
+              {inspectedProjectId && (
+                <div className="rounded-xl border border-indigo-500/25 bg-[#090d16] p-3 space-y-2.5">
+                  <div className="text-[11px] font-semibold text-indigo-300">
+                    Project Structure (Read-Only Support View)
+                  </div>
+                  {nodesLoading ? (
+                    <Skeleton className="h-20 w-full" />
+                  ) : (
+                    <div className="max-h-48 overflow-y-auto divide-y divide-white/[0.05] text-xs">
+                      {projectNodes.map((n) => (
+                        <div key={n.id} className="py-1.5 flex items-center justify-between gap-2">
+                          <div className="flex items-center gap-2 min-w-0">
+                            {n.is_folder ? (
+                              <Folder className="h-3.5 w-3.5 text-violet-400 shrink-0" />
+                            ) : (
+                              <FileCode2 className="h-3.5 w-3.5 text-emerald-400 shrink-0" />
+                            )}
+                            <span className="font-mono text-[11px] text-slate-200 truncate">
+                              {n.path}
+                              {n.is_folder ? "/" : ""}
+                            </span>
+                            {!n.is_folder && (
+                              <span className="text-[10px] text-slate-500 shrink-0">
+                                ({n.size_bytes} B)
+                              </span>
+                            )}
+                          </div>
+                          <div className="flex items-center gap-2 shrink-0">
+                            <span className="text-[10px] text-slate-500 hidden sm:inline">
+                              {formatLocalDateTime(n.updated_at, tz)}
+                            </span>
+                            {!n.is_folder && (
+                              <Button
+                                variant="secondary"
+                                size="xs"
+                                disabled={fileLoading}
+                                onClick={() =>
+                                  handleViewSupportFile(
+                                    selectedDetail.user.id,
+                                    inspectedProjectId,
+                                    n.id
+                                  )
+                                }
+                              >
+                                <Eye className="h-3 w-3" />
+                                View Code
+                              </Button>
+                            )}
+                          </div>
+                        </div>
+                      ))}
+                      {projectNodes.length === 0 && (
+                        <p className="text-xs text-slate-500 py-2">No files or folders in this project.</p>
+                      )}
+                    </div>
+                  )}
+
+                  {inspectedFile && (
+                    <div className="rounded-xl border border-white/10 bg-[#05070c] overflow-hidden">
+                      <div className="px-3 py-2 border-b border-white/[0.07] flex items-center justify-between text-[11px] text-slate-300">
+                        <span className="font-mono">
+                          {inspectedFile.project_name} / {inspectedFile.path} ({inspectedFile.size_bytes} B)
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => setInspectedFile(null)}
+                          className="text-slate-400 hover:text-white"
+                        >
+                          Close
+                        </button>
+                      </div>
+                      <pre className="p-3 font-mono text-[11px] leading-relaxed text-slate-200 max-h-60 overflow-auto whitespace-pre-wrap break-words">
+                        {inspectedFile.content || "(empty file)"}
+                      </pre>
+                    </div>
+                  )}
+                </div>
+              )}
             </div>
 
             {/* Recent Account Activity */}

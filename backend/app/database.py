@@ -50,6 +50,8 @@ def run_safe_migrations(target_engine: Engine) -> None:
             "email_verified": "BOOLEAN NOT NULL DEFAULT 0",
             "role": "VARCHAR(16) NOT NULL DEFAULT 'user'",
             "is_active": "BOOLEAN NOT NULL DEFAULT 1",
+            "must_change_password": "BOOLEAN NOT NULL DEFAULT 0",
+            "password_changed_at": "DATETIME",
             "updated_at": "DATETIME",
         },
         "file_nodes": {
@@ -112,3 +114,24 @@ def run_safe_migrations(target_engine: Engine) -> None:
         conn.execute(text("CREATE INDEX IF NOT EXISTS ix_auth_events_email ON auth_events (email)"))
         conn.execute(text("CREATE INDEX IF NOT EXISTS ix_auth_events_event_type ON auth_events (event_type)"))
         conn.execute(text("CREATE INDEX IF NOT EXISTS ix_auth_events_created_at ON auth_events (created_at)"))
+        conn.execute(
+            text(
+                "CREATE TABLE IF NOT EXISTS admin_audit_logs ("
+                "id VARCHAR(36) PRIMARY KEY, "
+                "admin_user_id VARCHAR(36), "
+                "admin_username VARCHAR(80), "
+                "action VARCHAR(64) NOT NULL, "
+                "target_user_id VARCHAR(36), "
+                "target_username VARCHAR(80), "
+                "target_project_id VARCHAR(36), "
+                "target_file_path VARCHAR(512), "
+                "details VARCHAR(512) NOT NULL DEFAULT '', "
+                "ip_address VARCHAR(64) NOT NULL DEFAULT 'unknown', "
+                "result VARCHAR(16) NOT NULL DEFAULT 'success', "
+                "created_at DATETIME NOT NULL)"
+            )
+        )
+        conn.execute(text("CREATE INDEX IF NOT EXISTS ix_admin_audit_logs_admin_user_id ON admin_audit_logs (admin_user_id)"))
+        conn.execute(text("CREATE INDEX IF NOT EXISTS ix_admin_audit_logs_action ON admin_audit_logs (action)"))
+        conn.execute(text("CREATE INDEX IF NOT EXISTS ix_admin_audit_logs_target_user_id ON admin_audit_logs (target_user_id)"))
+        conn.execute(text("CREATE INDEX IF NOT EXISTS ix_admin_audit_logs_created_at ON admin_audit_logs (created_at)"))

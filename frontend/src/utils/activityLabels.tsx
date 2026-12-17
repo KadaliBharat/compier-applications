@@ -380,3 +380,30 @@ export function formatAuthEventLabel(eventType: string): string {
       return "Sign-in Activity";
   }
 }
+
+export function formatAuditActionLabel(action: string): string {
+  switch (action) {
+    case "admin_login":
+      return "Admin Login";
+    case "admin_provisioned":
+      return "Admin Provisioned";
+    case "user_viewed":
+      return "Account Viewed";
+    case "user_role_changed":
+      return "Role Changed";
+    case "user_status_changed":
+      return "Status Changed";
+    case "password_reset_triggered":
+      return "Password Reset Triggered";
+    case "force_password_change_set":
+      return "Password Update Policy";
+    case "sessions_revoked":
+      return "Sessions Revoked";
+    case "user_projects_viewed":
+      return "Project Files Listed";
+    case "user_file_viewed":
+      return "File Content Inspected";
+    default:
+      return "Admin Action";
+  }
+}

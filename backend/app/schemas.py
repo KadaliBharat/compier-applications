@@ -43,6 +43,8 @@ class UserOut(BaseModel):
     email_verified: bool
     role: Literal["user", "admin"] = "user"
     is_active: bool = True
+    must_change_password: bool = False
+    password_changed_at: Optional[datetime] = None
     profession: Optional[str] = None
     auth_provider: str
     avatar_url: Optional[str] = None
@@ -279,6 +281,7 @@ class AdminPlatformStatsOut(BaseModel):
     total_projects: int
     java_projects: int
     python_projects: int
+    total_files: int = 0
     total_executions: int
     python_executions: int
     java_executions: int
@@ -299,7 +302,12 @@ class AdminUserOut(BaseModel):
     project_count: int = 0
     java_projects: int = 0
     python_projects: int = 0
+    file_count: int = 0
     execution_count: int = 0
+    must_change_password: bool = False
+    password_changed_at: Optional[datetime] = None
+    password_reset_pending: bool = False
+    active_session_count: int = 0
     last_login_at: Optional[datetime] = None
     last_activity_at: Optional[datetime] = None
     created_at: datetime
@@ -351,6 +359,43 @@ class AdminDailyExecBucketOut(BaseModel):
     java_count: int
 
 
+class AdminProjectNodeOut(BaseModel):
+    id: str
+    project_id: str
+    name: str
+    path: str
+    is_folder: bool
+    size_bytes: int = 0
+    updated_at: datetime
+
+
+class AdminFileContentOut(BaseModel):
+    id: str
+    project_id: str
+    project_name: str
+    language: Literal["java", "python"]
+    name: str
+    path: str
+    size_bytes: int
+    updated_at: datetime
+    content: str
+
+
+class AdminAuditLogOut(BaseModel):
+    id: str
+    admin_user_id: Optional[str] = None
+    admin_username: Optional[str] = None
+    action: str
+    target_user_id: Optional[str] = None
+    target_username: Optional[str] = None
+    target_project_id: Optional[str] = None
+    target_file_path: Optional[str] = None
+    details: str
+    ip_address: str
+    result: str = "success"
+    created_at: datetime
+
+
 class AdminDashboardResponse(BaseModel):
     stats: AdminPlatformStatsOut
     recent_registrations: list[AdminUserOut]
@@ -360,6 +405,7 @@ class AdminDashboardResponse(BaseModel):
     recent_auth_events: list[AdminAuthEventOut] = []
     projects_overview: list[AdminProjectOverviewOut] = []
     execution_series: list[AdminDailyExecBucketOut] = []
+    audit_logs: list[AdminAuditLogOut] = []
 
 
 class AdminUserDetailResponse(BaseModel):
@@ -369,8 +415,20 @@ class AdminUserDetailResponse(BaseModel):
     has_login_history: bool
     recent_activity: list[ActivityLogOut]
     recent_executions: list[AdminExecutionOut]
+    active_sessions: list[SessionOut] = []
+    audit_logs: list[AdminAuditLogOut] = []
 
 
 class AdminUserUpdateRequest(BaseModel):
     is_active: Optional[bool] = None
     role: Optional[Literal["user", "admin"]] = None
+
+
+class AdminForcePasswordRequest(BaseModel):
+    required: bool = True
+
+
+class AdminSecurityActionResponse(BaseModel):
+    status: str
+    message: str
+    user: AdminUserOut

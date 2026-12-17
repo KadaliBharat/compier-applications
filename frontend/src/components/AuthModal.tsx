@@ -47,7 +47,6 @@ export const AuthModal: React.FC<AuthModalProps> = ({
   const [profession, setProfession] = useState("");
   const [resetToken, setResetToken] = useState(initialResetToken);
   const [showPassword, setShowPassword] = useState(false);
-  const [rememberMe, setRememberMe] = useState(true);
   const [acceptedTerms, setAcceptedTerms] = useState(true);
   const [legalDialog, setLegalDialog] = useState<"terms" | "privacy" | null>(null);
   const [loading, setLoading] = useState(false);
@@ -101,15 +100,12 @@ export const AuthModal: React.FC<AuthModalProps> = ({
           password,
           profession: profession.trim() || "Student / Developer",
         });
-        if (rememberMe) localStorage.setItem("codz_last_email", email.trim());
         onAuthSuccess(res.user);
       } else if (mode === "login") {
         const res = await api.loginEmail({
           email: email.trim(),
           password,
         });
-        if (rememberMe) localStorage.setItem("codz_last_email", email.trim());
-        else localStorage.removeItem("codz_last_email");
         onAuthSuccess(res.user);
       } else if (mode === "forgot") {
         const res = await api.forgotPassword(email.trim());
@@ -172,7 +168,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
             <BrandLogo size="lg" />
             <div>
               <Badge tone="cyan" className="mb-3">
-                OpenJDK 21 · Python 3 · Linux Sandbox
+                OpenJDK 21 · Python 3
               </Badge>
               <h1 className="text-3xl font-extrabold tracking-tight text-white leading-tight">
                 Code, compile &amp; organize projects in the cloud.
@@ -448,16 +444,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
             )}
 
             {mode === "login" && (
-              <div className="flex items-center justify-between text-xs pt-0.5">
-                <label className="inline-flex items-center gap-2 text-slate-400 cursor-pointer select-none">
-                  <input
-                    type="checkbox"
-                    checked={rememberMe}
-                    onChange={(e) => setRememberMe(e.target.checked)}
-                    className="rounded border-white/20 bg-white/5 text-indigo-500 focus:ring-indigo-500"
-                  />
-                  Keep session (HttpOnly)
-                </label>
+              <div className="flex items-center justify-end text-xs pt-0.5">
                 <button
                   type="button"
                   onClick={() => {

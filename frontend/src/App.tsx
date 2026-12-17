@@ -161,6 +161,11 @@ export default function App() {
 
   // New project dialog
   const [newProjModal, setNewProjModal] = useState(false);
+  const [forcePwCur, setForcePwCur] = useState("");
+  const [forcePwNext, setForcePwNext] = useState("");
+  const [forcePwConfirm, setForcePwConfirm] = useState("");
+  const [forcePwError, setForcePwError] = useState<string | null>(null);
+  const [forcePwSaving, setForcePwSaving] = useState(false);
   const [newProjName, setNewProjName] = useState("");
   const [newProjLang, setNewProjLang] = useState<Language>("python");
   const [projectMenuOpen, setProjectMenuOpen] = useState(false);
@@ -420,6 +425,7 @@ export default function App() {
     setUser(authedUser);
     pendingSavesRef.current.clear();
     if (authedUser.role === "admin") {
+      setAdminTab("overview");
       setViewMode("admin");
     } else {
       setViewMode("ide");
@@ -1124,6 +1130,90 @@ export default function App() {
       showToast(err instanceof Error ? err.message : "Import failed");
     }
   };
+
+  const handleForcedPasswordSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setForcePwError(null);
+    if (forcePwNext.length < 8) {
+      setForcePwError("New password must be at least 8 characters.");
+      return;
+    }
+    if (forcePwNext !== forcePwConfirm) {
+      setForcePwError("New passwords do not match.");
+      return;
+    }
+    setForcePwSaving(true);
+    try {
+      await api.changePassword(forcePwCur, forcePwNext);
+      const updated = await api.getMe();
+      setUser(updated);
+      setForcePwCur("");
+      setForcePwNext("");
+      setForcePwConfirm("");
+      showToast("Password updated successfully.");
+    } catch (err) {
+      setForcePwError(err instanceof Error ? err.message : "Failed to update password");
+    } finally {
+      setForcePwSaving(false);
+    }
+  };
+
+  if (user && user.must_change_password) {
+    return (
+      <div className="min-h-screen bg-[#07090e] text-slate-100 flex items-center justify-center p-4">
+        <div className="w-full max-w-md rounded-2xl border border-amber-500/30 bg-[#0d111b] p-6 shadow-2xl space-y-4">
+          <div className="space-y-1">
+            <Badge tone="amber">Password Update Required</Badge>
+            <h1 className="text-xl font-bold text-white">Change your password to continue</h1>
+            <p className="text-xs text-slate-400">
+              An administrator required a password update on next login for @{user.username}.
+            </p>
+          </div>
+          {forcePwError && (
+            <div className="rounded-xl border border-rose-500/35 bg-rose-500/10 px-3 py-2 text-xs text-rose-300">
+              {forcePwError}
+            </div>
+          )}
+          <form onSubmit={handleForcedPasswordSubmit} className="space-y-3 text-xs">
+            <input
+              type="password"
+              required
+              placeholder="Current password"
+              value={forcePwCur}
+              onChange={(e) => setForcePwCur(e.target.value)}
+              className="w-full rounded-xl border border-white/10 bg-white/[0.03] px-3.5 py-2.5 text-white focus:border-indigo-500 focus:outline-none"
+            />
+            <input
+              type="password"
+              required
+              minLength={8}
+              placeholder="New password (min 8 chars)"
+              value={forcePwNext}
+              onChange={(e) => setForcePwNext(e.target.value)}
+              className="w-full rounded-xl border border-white/10 bg-white/[0.03] px-3.5 py-2.5 text-white focus:border-indigo-500 focus:outline-none"
+            />
+            <input
+              type="password"
+              required
+              minLength={8}
+              placeholder="Confirm new password"
+              value={forcePwConfirm}
+              onChange={(e) => setForcePwConfirm(e.target.value)}
+              className="w-full rounded-xl border border-white/10 bg-white/[0.03] px-3.5 py-2.5 text-white focus:border-indigo-500 focus:outline-none"
+            />
+            <div className="flex items-center justify-between pt-2">
+              <Button type="button" variant="secondary" size="sm" onClick={handleLogout}>
+                Logout
+              </Button>
+              <Button type="submit" variant="primary" size="sm" disabled={forcePwSaving}>
+                {forcePwSaving ? "Updating..." : "Update Password"}
+              </Button>
+            </div>
+          </form>
+        </div>
+      </div>
+    );
+  }
 
   if (viewMode === "admin" && user && user.role === "admin") {
     return (

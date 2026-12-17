@@ -9,6 +9,8 @@ export interface User {
   email_verified: boolean;
   role: UserRole;
   is_active: boolean;
+  must_change_password?: boolean;
+  password_changed_at?: string | null;
   profession: string | null;
   auth_provider: "email" | "google";
   avatar_url: string | null;
@@ -167,6 +169,7 @@ export interface AdminPlatformStats {
   total_projects: number;
   java_projects: number;
   python_projects: number;
+  total_files: number;
   total_executions: number;
   python_executions: number;
   java_executions: number;
@@ -187,7 +190,12 @@ export interface AdminUserItem {
   project_count: number;
   java_projects: number;
   python_projects: number;
+  file_count: number;
   execution_count: number;
+  must_change_password: boolean;
+  password_changed_at: string | null;
+  password_reset_pending: boolean;
+  active_session_count: number;
   last_login_at: string | null;
   last_activity_at: string | null;
   created_at: string;
@@ -239,6 +247,49 @@ export interface AdminDailyExecBucket {
   java_count: number;
 }
 
+export interface AdminProjectNodeItem {
+  id: string;
+  project_id: string;
+  name: string;
+  path: string;
+  is_folder: boolean;
+  size_bytes: number;
+  updated_at: string;
+}
+
+export interface AdminFileContentData {
+  id: string;
+  project_id: string;
+  project_name: string;
+  language: Language;
+  name: string;
+  path: string;
+  size_bytes: number;
+  updated_at: string;
+  content: string;
+}
+
+export interface AdminAuditLogItem {
+  id: string;
+  admin_user_id: string | null;
+  admin_username: string | null;
+  action: string;
+  target_user_id: string | null;
+  target_username: string | null;
+  target_project_id: string | null;
+  target_file_path: string | null;
+  details: string;
+  ip_address: string;
+  result: string;
+  created_at: string;
+}
+
+export interface AdminSecurityActionResponse {
+  status: string;
+  message: string;
+  user: AdminUserItem;
+}
+
 export interface AdminDashboardData {
   stats: AdminPlatformStats;
   recent_registrations: AdminUserItem[];
@@ -248,6 +299,7 @@ export interface AdminDashboardData {
   recent_auth_events: AdminAuthEventItem[];
   projects_overview: AdminProjectOverviewItem[];
   execution_series: AdminDailyExecBucket[];
+  audit_logs: AdminAuditLogItem[];
 }
 
 export interface AdminUserDetailData {
@@ -257,4 +309,6 @@ export interface AdminUserDetailData {
   has_login_history: boolean;
   recent_activity: ActivityLogItem[];
   recent_executions: AdminExecutionItem[];
+  active_sessions: UserSessionItem[];
+  audit_logs: AdminAuditLogItem[];
 }

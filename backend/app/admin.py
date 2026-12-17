@@ -1,32 +1,69 @@
-"""Administrator RBAC endpoints: platform overview, user management, login history, and telemetry."""
+"""Administrator RBAC endpoints: platform overview, user management, file inspection, security controls, and audit logs."""
 
 from collections import defaultdict
 from datetime import datetime, timedelta, timezone
 from typing import Literal, Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from sqlalchemy import func, or_
 from sqlalchemy.orm import Session
 
-from .auth import require_admin
+from .auth import _issue_auth_token, record_admin_audit, require_admin
+from .config import get_settings
 from .database import get_db
-from .models import ActivityLog, AuthEvent, ExecutionLog, FileNode, Project, User, UserSession
+from .models import ActivityLog, AdminAuditLog, AuthEvent, AuthToken, ExecutionLog, FileNode, Project, User, UserSession
+from .projects import _read_node_content
 from .schemas import (
     ActivityLogOut,
+    AdminAuditLogOut,
     AdminAuthEventOut,
     AdminDailyExecBucketOut,
     AdminDashboardResponse,
     AdminExecutionOut,
+    AdminFileContentOut,
+    AdminForcePasswordRequest,
     AdminPlatformStatsOut,
+    AdminProjectNodeOut,
     AdminProjectOverviewOut,
+    AdminSecurityActionResponse,
     AdminUserDetailResponse,
     AdminUserOut,
     AdminUserUpdateRequest,
     ProjectSummaryOut,
+    SessionOut,
 )
-from .security import log_activity
+from .security import (
+    EmailDeliveryError,
+    EmailNotConfiguredError,
+    build_password_reset_email,
+    client_ip,
+    hash_token,
+    log_activity,
+    send_transactional_email,
+    validate_smtp_config,
+    verify_csrf,
+)
+from .storage import get_storage_backend
 
 router = APIRouter(prefix="/api/admin", tags=["admin"])
+settings = get_settings()
+
+
+def _serialize_audit_row(row: AdminAuditLog) -> AdminAuditLogOut:
+    return AdminAuditLogOut(
+        id=row.id,
+        admin_user_id=row.admin_user_id,
+        admin_username=row.admin_username,
+        action=row.action,
+        target_user_id=row.target_user_id,
+        target_username=row.target_username,
+        target_project_id=row.target_project_id,
+        target_file_path=row.target_file_path,
+        details=row.details,
+        ip_address=row.ip_address,
+        result=getattr(row, "result", "success") or "success",
+        created_at=row.created_at,
+    )
 
 
 def _enrich_users(db: Session, users: list[User]) -> list[AdminUserOut]:
@@ -34,6 +71,7 @@ def _enrich_users(db: Session, users: list[User]) -> list[AdminUserOut]:
         return []
 
     user_ids = [u.id for u in users]
+    now = datetime.now(timezone.utc)
 
     proj_rows = (
         db.query(Project.user_id, Project.language, func.count(Project.id))
@@ -49,10 +87,44 @@ def _enrich_users(db: Session, users: list[User]) -> list[AdminUserOut]:
         elif lang == "python":
             proj_map[uid][2] += int(cnt)
 
+    file_counts = dict(
+        db.query(Project.user_id, func.count(FileNode.id))
+        .join(FileNode, FileNode.project_id == Project.id)
+        .filter(Project.user_id.in_(user_ids), FileNode.is_folder.is_(False))
+        .group_by(Project.user_id)
+        .all()
+    )
+
     exec_counts = dict(
         db.query(ExecutionLog.user_id, func.count(ExecutionLog.id))
         .filter(ExecutionLog.user_id.in_(user_ids), ExecutionLog.outcome != "infra_error")
         .group_by(ExecutionLog.user_id)
+        .all()
+    )
+
+    pending_resets = {
+        uid
+        for (uid,) in (
+            db.query(AuthToken.user_id)
+            .filter(
+                AuthToken.user_id.in_(user_ids),
+                AuthToken.purpose == "reset_password",
+                AuthToken.used_at.is_(None),
+                AuthToken.expires_at > now,
+            )
+            .distinct()
+            .all()
+        )
+    }
+
+    active_sessions = dict(
+        db.query(UserSession.user_id, func.count(UserSession.id))
+        .filter(
+            UserSession.user_id.in_(user_ids),
+            UserSession.revoked_at.is_(None),
+            UserSession.expires_at > now,
+        )
+        .group_by(UserSession.user_id)
         .all()
     )
 
@@ -90,7 +162,12 @@ def _enrich_users(db: Session, users: list[User]) -> list[AdminUserOut]:
                 project_count=tot_p,
                 java_projects=java_p,
                 python_projects=py_p,
+                file_count=int(file_counts.get(u.id, 0)),
                 execution_count=int(exec_counts.get(u.id, 0)),
+                must_change_password=bool(getattr(u, "must_change_password", False)),
+                password_changed_at=getattr(u, "password_changed_at", None),
+                password_reset_pending=(u.id in pending_resets),
+                active_session_count=int(active_sessions.get(u.id, 0)),
                 last_login_at=last_logins.get(u.id),
                 last_activity_at=last_acts.get(u.id),
                 created_at=u.created_at,
@@ -177,6 +254,7 @@ def get_admin_dashboard(
     total_projects = db.query(func.count(Project.id)).scalar() or 0
     java_projects = db.query(func.count(Project.id)).filter(Project.language == "java").scalar() or 0
     python_projects = db.query(func.count(Project.id)).filter(Project.language == "python").scalar() or 0
+    total_files = db.query(func.count(FileNode.id)).filter(FileNode.is_folder.is_(False)).scalar() or 0
 
     total_executions = (
         db.query(func.count(ExecutionLog.id)).filter(ExecutionLog.outcome != "infra_error").scalar() or 0
@@ -328,6 +406,13 @@ def get_admin_dashboard(
         for i in range(14)
     ]
 
+    audit_rows = (
+        db.query(AdminAuditLog)
+        .order_by(AdminAuditLog.created_at.desc())
+        .limit(80)
+        .all()
+    )
+
     return AdminDashboardResponse(
         stats=AdminPlatformStatsOut(
             total_users=int(total_users),
@@ -337,6 +422,7 @@ def get_admin_dashboard(
             total_projects=int(total_projects),
             java_projects=int(java_projects),
             python_projects=int(python_projects),
+            total_files=int(total_files),
             total_executions=int(total_executions),
             python_executions=int(python_executions),
             java_executions=int(java_executions),
@@ -351,6 +437,7 @@ def get_admin_dashboard(
         recent_auth_events=recent_auth_events,
         projects_overview=projects_overview,
         execution_series=execution_series,
+        audit_logs=[_serialize_audit_row(r) for r in audit_rows],
     )
 
 
@@ -380,14 +467,26 @@ def list_users(
 @router.get("/users/{user_id}/details", response_model=AdminUserDetailResponse)
 def get_user_details(
     user_id: str,
-    _: User = Depends(require_admin),
+    request: Request,
+    admin_user: User = Depends(require_admin),
     db: Session = Depends(get_db),
 ):
     target = db.query(User).filter(User.id == user_id).first()
     if not target:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User not found")
 
+    record_admin_audit(
+        db,
+        admin_user=admin_user,
+        action="user_viewed",
+        target_user=target,
+        details=f"Viewed account details for @{target.username}",
+        ip_address=client_ip(request),
+    )
+    db.commit()
+
     enriched_user = _enrich_users(db, [target])[0]
+    now = datetime.now(timezone.utc)
 
     projs = db.query(Project).filter(Project.user_id == target.id).order_by(Project.updated_at.desc()).all()
     proj_ids = [p.id for p in projs]
@@ -457,6 +556,29 @@ def get_user_details(
         .limit(30)
         .all()
     )
+    active_sessions = (
+        db.query(UserSession)
+        .filter(
+            UserSession.user_id == target.id,
+            UserSession.revoked_at.is_(None),
+            UserSession.expires_at > now,
+        )
+        .order_by(UserSession.last_seen_at.desc())
+        .limit(20)
+        .all()
+    )
+    target_audits = (
+        db.query(AdminAuditLog)
+        .filter(
+            or_(
+                AdminAuditLog.target_user_id == target.id,
+                AdminAuditLog.admin_user_id == target.id,
+            )
+        )
+        .order_by(AdminAuditLog.created_at.desc())
+        .limit(30)
+        .all()
+    )
 
     return AdminUserDetailResponse(
         user=enriched_user,
@@ -478,6 +600,123 @@ def get_user_details(
             )
             for ex in execs
         ],
+        active_sessions=[
+            SessionOut(
+                id=s.id,
+                user_agent=s.user_agent,
+                ip_address=s.ip_address,
+                created_at=s.created_at,
+                last_seen_at=s.last_seen_at,
+                expires_at=s.expires_at,
+                is_current=False,
+            )
+            for s in active_sessions
+        ],
+        audit_logs=[_serialize_audit_row(a) for a in target_audits],
+    )
+
+
+@router.get("/users/{user_id}/projects/{project_id}/nodes", response_model=list[AdminProjectNodeOut])
+def inspect_user_project_nodes(
+    user_id: str,
+    project_id: str,
+    request: Request,
+    admin_user: User = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    target = db.query(User).filter(User.id == user_id).first()
+    if not target:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User not found")
+    project = db.query(Project).filter(Project.id == project_id, Project.user_id == target.id).first()
+    if not project:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Project not found")
+
+    record_admin_audit(
+        db,
+        admin_user=admin_user,
+        action="user_projects_viewed",
+        target_user=target,
+        target_project_id=project.id,
+        details=f"Listed files for project '{project.name}' owned by @{target.username}",
+        ip_address=client_ip(request),
+    )
+    db.commit()
+
+    nodes = db.query(FileNode).filter(FileNode.project_id == project.id).all()
+    ordered = sorted(nodes, key=lambda n: (not n.is_folder, n.path.lower()))
+    return [
+        AdminProjectNodeOut(
+            id=n.id,
+            project_id=n.project_id,
+            name=n.name,
+            path=n.path,
+            is_folder=bool(n.is_folder),
+            size_bytes=int(
+                n.content_size_bytes
+                if n.content_size_bytes is not None
+                else len((n.content or "").encode("utf-8"))
+            )
+            if not n.is_folder
+            else 0,
+            updated_at=n.updated_at,
+        )
+        for n in ordered
+    ]
+
+
+@router.get("/users/{user_id}/projects/{project_id}/files/{node_id}/content", response_model=AdminFileContentOut)
+def inspect_user_file_content(
+    user_id: str,
+    project_id: str,
+    node_id: str,
+    request: Request,
+    admin_user: User = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    target = db.query(User).filter(User.id == user_id).first()
+    if not target:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User not found")
+    project = db.query(Project).filter(Project.id == project_id, Project.user_id == target.id).first()
+    if not project:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Project not found")
+    node = (
+        db.query(FileNode)
+        .filter(FileNode.id == node_id, FileNode.project_id == project.id, FileNode.is_folder.is_(False))
+        .first()
+    )
+    if not node:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="File not found")
+
+    storage = get_storage_backend()
+    content = _read_node_content(storage, target.id, node)
+    size_bytes = int(
+        node.content_size_bytes
+        if node.content_size_bytes is not None
+        else len(content.encode("utf-8"))
+    )
+
+    record_admin_audit(
+        db,
+        admin_user=admin_user,
+        action="user_file_viewed",
+        target_user=target,
+        target_project_id=project.id,
+        target_file_path=node.path,
+        details=f"Inspected '{node.path}' in '{project.name}' (@{target.username})",
+        ip_address=client_ip(request),
+    )
+    db.commit()
+
+    return AdminFileContentOut(
+        id=node.id,
+        project_id=project.id,
+        project_name=project.name,
+        language=project.language,
+        name=node.name,
+        path=node.path,
+        size_bytes=size_bytes,
+        updated_at=node.updated_at,
+        content=content,
     )
 
 
@@ -485,9 +724,11 @@ def get_user_details(
 def update_user_access(
     user_id: str,
     body: AdminUserUpdateRequest,
+    request: Request,
     admin_user: User = Depends(require_admin),
     db: Session = Depends(get_db),
 ):
+    verify_csrf(request)
     target = db.query(User).filter(User.id == user_id).first()
     if not target:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User not found")
@@ -500,19 +741,38 @@ def update_user_access(
 
     changes: list[str] = []
     now = datetime.now(timezone.utc)
+    ip = client_ip(request)
 
     if body.is_active is not None and bool(target.is_active) != body.is_active:
         target.is_active = body.is_active
-        changes.append(f"status={'active' if body.is_active else 'disabled'}")
+        status_label = "active" if body.is_active else "disabled"
+        changes.append(f"status={status_label}")
         if not body.is_active:
             db.query(UserSession).filter(
                 UserSession.user_id == target.id,
                 UserSession.revoked_at.is_(None),
             ).update({"revoked_at": now}, synchronize_session=False)
+        record_admin_audit(
+            db,
+            admin_user=admin_user,
+            action="user_status_changed",
+            target_user=target,
+            details=f"{'Activated' if body.is_active else 'Disabled'} account @{target.username}",
+            ip_address=ip,
+        )
 
     if body.role is not None and (target.role or "user") != body.role:
+        old_role = target.role or "user"
         target.role = body.role
         changes.append(f"role={body.role}")
+        record_admin_audit(
+            db,
+            admin_user=admin_user,
+            action="user_role_changed",
+            target_user=target,
+            details=f"Changed @{target.username} role from {old_role} to {body.role}",
+            ip_address=ip,
+        )
 
     if changes:
         target.updated_at = now
@@ -526,3 +786,156 @@ def update_user_access(
         db.refresh(target)
 
     return _enrich_users(db, [target])[0]
+
+
+@router.post("/users/{user_id}/security/trigger-reset", response_model=AdminSecurityActionResponse)
+def admin_trigger_password_reset(
+    user_id: str,
+    request: Request,
+    admin_user: User = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    verify_csrf(request)
+    target = db.query(User).filter(User.id == user_id).first()
+    if not target:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User not found")
+    if not target.email:
+        raise HTTPException(status_code=400, detail="This user does not have a registered email address.")
+
+    ip = client_ip(request)
+    try:
+        validate_smtp_config()
+    except EmailNotConfiguredError as exc:
+        record_admin_audit(
+            db,
+            admin_user=admin_user,
+            action="password_reset_triggered",
+            target_user=target,
+            details=f"Password reset email failed for @{target.username} (SMTP not configured)",
+            ip_address=ip,
+            result="failed",
+        )
+        db.commit()
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc))
+
+    now = datetime.now(timezone.utc)
+    db.query(AuthToken).filter(
+        AuthToken.user_id == target.id,
+        AuthToken.purpose == "reset_password",
+        AuthToken.used_at.is_(None),
+    ).update({"used_at": now}, synchronize_session=False)
+    db.commit()
+
+    reset_tok = _issue_auth_token(db, target, "reset_password", ttl_minutes=15)
+    reset_link = f"{settings.frontend_url.rstrip('/')}/?reset_token={reset_tok}"
+    subj, text_body, html_body = build_password_reset_email(reset_link, target.name)
+    try:
+        send_transactional_email(target.email, subj, text_body, html_body, raise_on_error=True)
+    except (EmailNotConfiguredError, EmailDeliveryError) as exc:
+        tok_hash = hash_token(reset_tok)
+        db.query(AuthToken).filter(AuthToken.token_hash == tok_hash).update(
+            {"used_at": datetime.now(timezone.utc)}, synchronize_session=False
+        )
+        record_admin_audit(
+            db,
+            admin_user=admin_user,
+            action="password_reset_triggered",
+            target_user=target,
+            details=f"Password reset email delivery failed for @{target.username}",
+            ip_address=ip,
+            result="failed",
+        )
+        db.commit()
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=f"Unable to deliver reset email right now: {exc}",
+        )
+
+    record_admin_audit(
+        db,
+        admin_user=admin_user,
+        action="password_reset_triggered",
+        target_user=target,
+        details=f"Sent password reset email to @{target.username} (valid 15 min)",
+        ip_address=ip,
+    )
+    log_activity(db, target.id, "password_reset", "Administrator initiated password reset instructions")
+    db.commit()
+    return AdminSecurityActionResponse(
+        status="reset_sent",
+        message=f"Password reset instructions sent to {target.email}.",
+        user=_enrich_users(db, [target])[0],
+    )
+
+
+@router.post("/users/{user_id}/security/force-password-change", response_model=AdminSecurityActionResponse)
+def admin_force_password_change(
+    user_id: str,
+    body: AdminForcePasswordRequest,
+    request: Request,
+    admin_user: User = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    verify_csrf(request)
+    target = db.query(User).filter(User.id == user_id).first()
+    if not target:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User not found")
+
+    target.must_change_password = bool(body.required)
+    target.updated_at = datetime.now(timezone.utc)
+    record_admin_audit(
+        db,
+        admin_user=admin_user,
+        action="force_password_change_set",
+        target_user=target,
+        details=f"{'Required' if body.required else 'Cleared'} password update on next login for @{target.username}",
+        ip_address=client_ip(request),
+    )
+    db.commit()
+    db.refresh(target)
+    return AdminSecurityActionResponse(
+        status="updated",
+        message=(
+            f"@{target.username} will be required to update their password on next login."
+            if body.required
+            else f"Cleared forced password update for @{target.username}."
+        ),
+        user=_enrich_users(db, [target])[0],
+    )
+
+
+@router.post("/users/{user_id}/security/revoke-sessions", response_model=AdminSecurityActionResponse)
+def admin_revoke_user_sessions(
+    user_id: str,
+    request: Request,
+    admin_user: User = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    verify_csrf(request)
+    target = db.query(User).filter(User.id == user_id).first()
+    if not target:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User not found")
+    if target.id == admin_user.id:
+        raise HTTPException(status_code=400, detail="Use Security & Sessions in your profile to sign out other devices safely.")
+
+    now = datetime.now(timezone.utc)
+    revoked_count = (
+        db.query(UserSession)
+        .filter(UserSession.user_id == target.id, UserSession.revoked_at.is_(None))
+        .update({"revoked_at": now}, synchronize_session=False)
+    )
+    record_admin_audit(
+        db,
+        admin_user=admin_user,
+        action="sessions_revoked",
+        target_user=target,
+        details=f"Revoked {revoked_count} active session(s) for @{target.username}",
+        ip_address=client_ip(request),
+    )
+    log_activity(db, target.id, "session_revoked", "All active sessions revoked by administrator")
+    db.commit()
+    return AdminSecurityActionResponse(
+        status="revoked",
+        message=f"Revoked {revoked_count} active session(s) for @{target.username}.",
+        user=_enrich_users(db, [target])[0],
+    )

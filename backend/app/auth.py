@@ -17,7 +17,7 @@ from sqlalchemy.orm import Session
 
 from .config import get_settings
 from .database import SessionLocal, get_db
-from .models import AuthEvent, AuthToken, FileNode, Project, User, UserSession, new_uuid
+from .models import AdminAuditLog, AuthEvent, AuthToken, FileNode, Project, User, UserSession, new_uuid
 from .storage import StorageError, build_object_key, get_storage_backend
 from .schemas import (
     AuthResponse,
@@ -86,6 +86,35 @@ def _record_auth_event(
             ip_address=client_ip(request),
             user_agent=(request.headers.get("user-agent") or "Unknown")[:255],
             failure_reason=failure_reason[:120] if failure_reason else None,
+        )
+    )
+
+
+def record_admin_audit(
+    db: Session,
+    *,
+    admin_user: Optional[User],
+    action: str,
+    target_user: Optional[User] = None,
+    target_project_id: Optional[str] = None,
+    target_file_path: Optional[str] = None,
+    details: str = "",
+    ip_address: str = "unknown",
+    result: str = "success",
+) -> None:
+    """Persist administrative audit event without passwords, hashes, tokens, or cookies."""
+    db.add(
+        AdminAuditLog(
+            admin_user_id=admin_user.id if admin_user else None,
+            admin_username=admin_user.username if admin_user else "system",
+            action=action[:64],
+            target_user_id=target_user.id if target_user else None,
+            target_username=target_user.username if target_user else None,
+            target_project_id=target_project_id,
+            target_file_path=target_file_path[:512] if target_file_path else None,
+            details=(details or "")[:512],
+            ip_address=(ip_address or "unknown")[:64],
+            result="failed" if result == "failed" else "success",
         )
     )
 
@@ -317,7 +346,11 @@ def require_admin(current_user: User = Depends(get_current_user)) -> User:
 
 
 def ensure_bootstrap_admin(db: Optional[Session] = None) -> bool:
-    """Idempotently provision the initial admin account from server env variables."""
+    """Idempotently provision the initial admin account from server env variables.
+    Promotes a matching existing user without creating duplicates and never overwrites
+    an existing admin password on restarts (sets initial password only if account is
+    new or currently has no password_hash).
+    """
     admin_email = (settings.bootstrap_admin_email or "").strip().lower()
     if not admin_email:
         return False
@@ -325,17 +358,47 @@ def ensure_bootstrap_admin(db: Optional[Session] = None) -> bool:
     owns_session = db is None
     sess = db or SessionLocal()
     try:
-        existing = sess.query(User).filter(func.lower(User.email) == admin_email).first()
-        if existing:
+        matches = (
+            sess.query(User)
+            .filter(func.lower(User.email) == admin_email)
+            .order_by(User.created_at.asc())
+            .all()
+        )
+        if matches:
+            # Prefer an already-admin row if legacy mixed-case duplicates ever existed
+            existing = next((u for u in matches if (u.role or "user") == "admin"), matches[0])
             changed = False
+            if (existing.email or "") != admin_email:
+                # Only normalize casing when no other row owns the exact lowercase value
+                if not any(u.id != existing.id and u.email == admin_email for u in matches):
+                    existing.email = admin_email
+                    changed = True
             if (existing.role or "user") != "admin":
                 existing.role = "admin"
                 changed = True
             if not existing.is_active:
                 existing.is_active = True
                 changed = True
+            if not existing.email_verified:
+                existing.email_verified = True
+                changed = True
+            raw_pwd = settings.bootstrap_admin_password or ""
+            if not existing.password_hash and len(raw_pwd) >= 8:
+                existing.password_hash = hash_password(raw_pwd)
+                existing.password_changed_at = datetime.now(timezone.utc)
+                existing.must_change_password = False
+                if existing.auth_provider == "google":
+                    existing.auth_provider = "email"
+                changed = True
             if changed:
                 log_activity(sess, existing.id, "admin_bootstrapped", "Promoted configured bootstrap admin")
+                record_admin_audit(
+                    sess,
+                    admin_user=None,
+                    action="admin_provisioned",
+                    target_user=existing,
+                    details=f"Promoted configured administrator @{existing.username}",
+                )
                 sess.commit()
             return changed
 
@@ -345,11 +408,14 @@ def ensure_bootstrap_admin(db: Optional[Session] = None) -> bool:
                 "BOOTSTRAP_ADMIN_PASSWORD must be at least 8 characters when provisioning a new admin account."
             )
         admin_name = (settings.bootstrap_admin_name or "Platform Admin").strip()[:120] or "Platform Admin"
+        now = datetime.now(timezone.utc)
         admin_user = User(
             name=admin_name,
             username=unique_username(sess, admin_email.split("@")[0]),
             email=admin_email,
             password_hash=hash_password(raw_pwd),
+            password_changed_at=now,
+            must_change_password=False,
             email_verified=True,
             role="admin",
             is_active=True,
@@ -357,6 +423,14 @@ def ensure_bootstrap_admin(db: Optional[Session] = None) -> bool:
             auth_provider="email",
         )
         sess.add(admin_user)
+        sess.flush()
+        record_admin_audit(
+            sess,
+            admin_user=None,
+            action="admin_provisioned",
+            target_user=admin_user,
+            details=f"Bootstrapped administrator account @{admin_user.username}",
+        )
         sess.commit()
         sess.refresh(admin_user)
         try:
@@ -423,6 +497,8 @@ def register_with_email(body: EmailRegisterRequest, request: Request, response: 
         username=uname,
         email=normalized_email,
         password_hash=hash_password(body.password),
+        password_changed_at=datetime.now(timezone.utc),
+        must_change_password=False,
         email_verified=False,
         role="user",
         is_active=True,
@@ -455,7 +531,13 @@ def login_with_email(body: EmailLoginRequest, request: Request, response: Respon
     check_rate_limit(f"login:{ip}", max_requests=15, window_seconds=300)
 
     normalized_email = body.email.strip().lower()
-    user = db.query(User).filter(func.lower(User.email) == normalized_email).first()
+    candidates = (
+        db.query(User)
+        .filter(func.lower(User.email) == normalized_email)
+        .order_by(User.is_active.desc(), User.created_at.asc())
+        .all()
+    )
+    user = next((u for u in candidates if u.email == normalized_email), candidates[0] if candidates else None)
     if not user or not user.password_hash or not verify_password(body.password, user.password_hash):
         _record_auth_event(
             db,
@@ -468,6 +550,16 @@ def login_with_email(body: EmailLoginRequest, request: Request, response: Respon
         )
         if user:
             log_activity(db, user.id, "login_failed", "Unsuccessful sign-in attempt", status="failed")
+            if (user.role or "user") == "admin":
+                record_admin_audit(
+                    db,
+                    admin_user=user,
+                    action="admin_login",
+                    target_user=user,
+                    details="Failed administrator sign-in attempt",
+                    ip_address=ip,
+                    result="failed",
+                )
         db.commit()
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid email or password")
     if not getattr(user, "is_active", True):
@@ -495,6 +587,15 @@ def login_with_email(body: EmailLoginRequest, request: Request, response: Respon
         success=True,
         request=request,
     )
+    if (user.role or "user") == "admin":
+        record_admin_audit(
+            db,
+            admin_user=user,
+            action="admin_login",
+            target_user=user,
+            details="Administrator signed in with email/password",
+            ip_address=ip,
+        )
     log_activity(db, user.id, "login", "Signed in to Codz")
     _, csrf_token = _create_session_and_cookies(response, request, db, user)
     return AuthResponse(user=UserOut.model_validate(user), csrf_token=csrf_token)
@@ -642,6 +743,8 @@ def reset_password(body: ResetPasswordRequest, request: Request, db: Session = D
 
     rec.used_at = now
     user.password_hash = hash_password(body.new_password)
+    user.password_changed_at = now
+    user.must_change_password = False
     if user.auth_provider == "google":
         user.auth_provider = "email"
     # Revoke all existing sessions on password reset
@@ -665,6 +768,8 @@ def change_password(
 
     now = datetime.now(timezone.utc)
     user.password_hash = hash_password(body.new_password)
+    user.password_changed_at = now
+    user.must_change_password = False
     # Revoke other sessions while preserving current session
     q = db.query(UserSession).filter(UserSession.user_id == user.id, UserSession.revoked_at.is_(None))
     if current_session:
@@ -870,6 +975,15 @@ async def google_callback(
             success=True,
             request=request,
         )
+        if (user.role or "user") == "admin":
+            record_admin_audit(
+                db,
+                admin_user=user,
+                action="admin_login",
+                target_user=user,
+                details="Administrator signed in via Google OAuth",
+                ip_address=client_ip(request),
+            )
         log_activity(db, user.id, "login", "Signed in via Google")
         db.commit()
     else:

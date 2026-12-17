@@ -47,6 +47,7 @@ from app.storage import (  # noqa: E402
 from app.templates import JAVA_STARTER_FILES, PYTHON_STARTER_FILES  # noqa: E402
 from scripts.backup_db_to_s3 import create_and_upload_backup  # noqa: E402
 from scripts.migrate_sqlite_files_to_storage import migrate_sqlite_files_to_storage  # noqa: E402
+from scripts.provision_admin import provision_admin_account  # noqa: E402
 from scripts.restore_db_from_s3 import restore_backup_from_storage  # noqa: E402
 
 
@@ -117,7 +118,7 @@ def test_safe_migration_preserves_existing_data():
     run_safe_migrations(eng)
     with eng.begin() as conn:
         cols = {row[1] for row in conn.execute(text("PRAGMA table_info(users)")).fetchall()}
-        assert {"email_verified", "updated_at", "role", "is_active"} <= cols
+        assert {"email_verified", "updated_at", "role", "is_active", "must_change_password", "password_changed_at"} <= cols
         fn_cols = {row[1] for row in conn.execute(text("PRAGMA table_info(file_nodes)")).fetchall()}
         assert {"object_key", "content_sha256", "content_size_bytes"} <= fn_cols
         al_cols = {row[1] for row in conn.execute(text("PRAGMA table_info(activity_logs)")).fetchall()}
@@ -125,7 +126,7 @@ def test_safe_migration_preserves_existing_data():
         el_cols = {row[1] for row in conn.execute(text("PRAGMA table_info(execution_logs)")).fetchall()}
         assert {"project_id", "outcome"} <= el_cols
         tables = {row[0] for row in conn.execute(text("SELECT name FROM sqlite_master WHERE type='table'")).fetchall()}
-        assert "auth_events" in tables
+        assert "auth_events" in tables and "admin_audit_logs" in tables
         row = conn.execute(text("SELECT name, email, role, is_active FROM users WHERE id='u1'")).fetchone()
         assert row == ("Legacy User", "legacy@example.com", "user", 1)
         fn_row = conn.execute(text("SELECT content, object_key FROM file_nodes WHERE id='n1'")).fetchone()
@@ -1298,7 +1299,147 @@ def run_all_tests():
             with SessionLocal() as db:
                 db.query(User).filter(User.id == no_hist_uid).delete()
                 db.commit()
-        print("[PASS] RBAC, Coding Activity heatmap/periods, Saved Files/Folders, and Admin Login History Analytics")
+
+            # 9d. Admin File Inspection, Security Controls, Audit Trail, and Safe One-Time Provisioning
+            # Inspect Alice's project structure and file content as admin (without S3 key leakage)
+            alice_proj_id = ad["projects"][0]["id"]
+            assert client_a.get(f"/api/admin/users/{alice_id}/projects/{alice_proj_id}/nodes").status_code == 403
+            r_nodes = client_admin.get(f"/api/admin/users/{alice_id}/projects/{alice_proj_id}/nodes")
+            assert r_nodes.status_code == 200
+            alice_file = next(n for n in r_nodes.json() if not n["is_folder"])
+            assert "object_key" not in str(alice_file)
+            assert client_a.get(
+                f"/api/admin/users/{alice_id}/projects/{alice_proj_id}/files/{alice_file['id']}/content"
+            ).status_code == 403
+            r_fcontent = client_admin.get(
+                f"/api/admin/users/{alice_id}/projects/{alice_proj_id}/files/{alice_file['id']}/content"
+            )
+            assert r_fcontent.status_code == 200 and "content" in r_fcontent.json()
+            assert "object_key" not in str(r_fcontent.json())
+
+            # Normal user blocked (403) from admin security control actions
+            assert client_a.post(
+                f"/api/admin/users/{alice_id}/security/force-password-change",
+                headers=csrf_headers(client_a),
+                json={"required": True},
+            ).status_code == 403
+
+            # Admin triggers force password change on Bob -> clears after Bob changes password
+            with SessionLocal() as db:
+                bob_id_sec = db.query(User).filter(User.email == "bob@gmail.com").first().id
+            r_force_pw = client_admin.post(
+                f"/api/admin/users/{bob_id_sec}/security/force-password-change",
+                headers=csrf_headers(client_admin),
+                json={"required": True},
+            )
+            assert r_force_pw.status_code == 200 and r_force_pw.json()["user"]["must_change_password"] is True
+            assert client_b.get("/api/auth/me").json()["must_change_password"] is True
+            r_bob_chpw = client_b.post(
+                "/api/auth/change-password",
+                headers=csrf_headers(client_b),
+                json={"current_password": "BobPassword123", "new_password": "BobUpdatedPw!99"},
+            )
+            assert r_bob_chpw.status_code == 200
+            assert client_b.get("/api/auth/me").json()["must_change_password"] is False
+            # Restore Bob's password so step 10 deletion still tests cleanly
+            assert client_b.post(
+                "/api/auth/change-password",
+                headers=csrf_headers(client_b),
+                json={"current_password": "BobUpdatedPw!99", "new_password": "BobPassword123"},
+            ).status_code == 200
+
+            # Admin triggers reset email: fails closed (503) without SMTP, succeeds with mocked SMTP & sets password_reset_pending
+            orig_smtp = (auth_mod.settings.smtp_host, auth_mod.settings.smtp_from)
+            auth_mod.settings.smtp_host = ""
+            assert client_admin.post(
+                f"/api/admin/users/{bob_id_sec}/security/trigger-reset",
+                headers=csrf_headers(client_admin),
+            ).status_code == 503
+            auth_mod.settings.smtp_host = "smtp.test.local"
+            auth_mod.settings.smtp_from = "noreply@codz.test"
+            try:
+                class _FakeSMTP:
+                    def __init__(self, *a, **kw):
+                        pass
+                    def __enter__(self):
+                        return self
+                    def __exit__(self, *a):
+                        return False
+                    def ehlo(self):
+                        pass
+                    def starttls(self, context=None):
+                        pass
+                    def login(self, u, p):
+                        pass
+                    def send_message(self, msg):
+                        pass
+
+                with patch.object(smtplib, "SMTP", _FakeSMTP):
+                    r_rst = client_admin.post(
+                        f"/api/admin/users/{bob_id_sec}/security/trigger-reset",
+                        headers=csrf_headers(client_admin),
+                    )
+                    assert r_rst.status_code == 200 and r_rst.json()["user"]["password_reset_pending"] is True
+            finally:
+                auth_mod.settings.smtp_host, auth_mod.settings.smtp_from = orig_smtp
+
+            # Admin audit logs recorded login, user_viewed, user_projects_viewed, user_file_viewed, force_password_change_set, password_reset_triggered
+            r_adm_audits = client_admin.get("/api/admin/dashboard").json()
+            assert r_adm_audits["stats"]["total_files"] >= 1
+            assert "password_hash" not in str(r_adm_audits).lower()
+            audit_actions = {row["action"] for row in r_adm_audits["audit_logs"]}
+            assert {"admin_login", "user_viewed", "user_projects_viewed", "user_file_viewed", "force_password_change_set"} <= audit_actions
+
+            # Safe idempotent CLI provisioning promotes Google-only user without duplicating, sets password only when requested, never overwrites on repeat
+            with SessionLocal() as db:
+                promo_u = User(
+                    id=new_uuid(),
+                    name="Owner Account",
+                    username="owner_promo",
+                    email="promo.admin@codz.dev",
+                    password_hash=None,
+                    auth_provider="google",
+                    role="user",
+                    is_active=True,
+                )
+                db.add(promo_u)
+                db.commit()
+            res_p1 = provision_admin_account(
+                email="PROMO.ADMIN@codz.dev",
+                password="InitialSecureAdmin!2026",
+                reset_password=False,
+            )
+            assert res_p1["status"] == "updated" and res_p1["role"] == "admin" and res_p1["duplicate_count"] == 0
+            # Re-running without reset_password does NOT overwrite password
+            res_p2 = provision_admin_account(
+                email="promo.admin@codz.dev",
+                password="ShouldNotOverwrite!999",
+                reset_password=False,
+            )
+            assert res_p2["status"] == "unchanged"
+            assert client_admin.post(
+                "/api/auth/login",
+                json={"email": "promo.admin@codz.dev", "password": "InitialSecureAdmin!2026"},
+            ).status_code == 200
+            # Explicit reset_password rotates cleanly
+            res_p3 = provision_admin_account(
+                email="promo.admin@codz.dev",
+                password="RotatedSecureAdmin!2026",
+                reset_password=True,
+            )
+            assert res_p3["status"] == "updated"
+            assert client_admin.post(
+                "/api/auth/login",
+                json={"email": "promo.admin@codz.dev", "password": "InitialSecureAdmin!2026"},
+            ).status_code == 401
+            assert client_admin.post(
+                "/api/auth/login",
+                json={"email": "promo.admin@codz.dev", "password": "RotatedSecureAdmin!2026"},
+            ).status_code == 200
+            with SessionLocal() as db:
+                db.query(User).filter(User.email == "promo.admin@codz.dev").delete()
+                db.commit()
+        print("[PASS] RBAC, Coding Activity heatmap/periods, Saved Files/Folders, File Inspection, Security Controls & Admin Provisioning")
 
         # 10. Account deletion & user prefix purge
         with SessionLocal() as db:

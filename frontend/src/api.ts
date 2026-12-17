@@ -1,5 +1,8 @@
 import {
   AdminDashboardData,
+  AdminFileContentData,
+  AdminProjectNodeItem,
+  AdminSecurityActionResponse,
   AdminUserDetailData,
   AdminUserItem,
   AuthProviders,
@@ -331,6 +334,33 @@ export const api = {
     request<AdminUserItem>(`/api/admin/users/${userId}`, {
       method: "PATCH",
       body: JSON.stringify(payload),
+    }),
+
+  inspectAdminProjectNodes: (userId: string, projectId: string) =>
+    request<AdminProjectNodeItem[]>(`/api/admin/users/${userId}/projects/${projectId}/nodes`),
+
+  inspectAdminFileContent: (userId: string, projectId: string, nodeId: string) =>
+    request<AdminFileContentData>(
+      `/api/admin/users/${userId}/projects/${projectId}/files/${nodeId}/content`
+    ),
+
+  triggerAdminPasswordReset: (userId: string) =>
+    request<AdminSecurityActionResponse>(`/api/admin/users/${userId}/security/trigger-reset`, {
+      method: "POST",
+    }),
+
+  forceAdminPasswordChange: (userId: string, required: boolean) =>
+    request<AdminSecurityActionResponse>(
+      `/api/admin/users/${userId}/security/force-password-change`,
+      {
+        method: "POST",
+        body: JSON.stringify({ required }),
+      }
+    ),
+
+  revokeAdminUserSessions: (userId: string) =>
+    request<AdminSecurityActionResponse>(`/api/admin/users/${userId}/security/revoke-sessions`, {
+      method: "POST",
     }),
 };
 

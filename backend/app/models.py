@@ -25,6 +25,8 @@ class User(Base):
     email_verified = Column(Boolean, nullable=False, default=False)
     role = Column(String(16), nullable=False, default="user", index=True)  # user | admin
     is_active = Column(Boolean, nullable=False, default=True, index=True)
+    must_change_password = Column(Boolean, nullable=False, default=False)
+    password_changed_at = Column(DateTime(timezone=True), nullable=True)
     profession = Column(String(120), nullable=True, default="Learner")
     auth_provider = Column(String(32), nullable=False, default="email")  # email | google
     google_sub = Column(String(255), unique=True, nullable=True)
@@ -143,4 +145,21 @@ class ExecutionLog(Base):
     exit_code = Column(Integer, nullable=False, default=0)
     outcome = Column(String(24), nullable=False, default="completed")  # completed | compile_error | runtime_error | timeout | infra_error
     duration_ms = Column(Integer, nullable=False, default=0)
+    created_at = Column(DateTime(timezone=True), default=utcnow, nullable=False, index=True)
+
+
+class AdminAuditLog(Base):
+    __tablename__ = "admin_audit_logs"
+
+    id = Column(String(36), primary_key=True, default=new_uuid)
+    admin_user_id = Column(String(36), ForeignKey("users.id", ondelete="SET NULL"), nullable=True, index=True)
+    admin_username = Column(String(80), nullable=True)
+    action = Column(String(64), nullable=False, index=True)
+    target_user_id = Column(String(36), nullable=True, index=True)
+    target_username = Column(String(80), nullable=True)
+    target_project_id = Column(String(36), nullable=True)
+    target_file_path = Column(String(512), nullable=True)
+    details = Column(String(512), nullable=False, default="")
+    ip_address = Column(String(64), nullable=False, default="unknown")
+    result = Column(String(16), nullable=False, default="success")  # success | failed
     created_at = Column(DateTime(timezone=True), default=utcnow, nullable=False, index=True)
