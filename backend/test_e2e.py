@@ -13,7 +13,10 @@ from unittest.mock import patch
 
 _tmp_dir = Path(tempfile.mkdtemp(prefix="codz_test_db_"))
 _tmp_db = _tmp_dir / "test.db"
+_tmp_obj_store = _tmp_dir / "object_storage"
 os.environ["DATABASE_URL"] = f"sqlite:///{_tmp_db.as_posix()}"
+os.environ["STORAGE_PROVIDER"] = "local"
+os.environ["STORAGE_LOCAL_ROOT"] = _tmp_obj_store.as_posix()
 os.environ["SECRET_KEY"] = "test-secret-key-at-least-32-characters-long-1234"
 os.environ["ALLOW_GUEST_EXECUTION"] = "true"
 os.environ["REQUIRE_AUTH_FOR_EXECUTION"] = "false"
@@ -24,11 +27,26 @@ from fastapi.testclient import TestClient  # noqa: E402
 from sqlalchemy import create_engine, text  # noqa: E402
 
 from app import auth as auth_mod, runner, security as sec_mod  # noqa: E402
+from app.config import Settings  # noqa: E402
 from app.database import SessionLocal, run_safe_migrations  # noqa: E402
 from app.main import app  # noqa: E402
-from app.models import AuthToken, User  # noqa: E402
+from app.models import AuthToken, FileNode, Project, User, new_uuid  # noqa: E402
 from app.security import hash_token, reset_rate_limits  # noqa: E402
+from app.storage import (  # noqa: E402
+    LocalStorageBackend,
+    S3StorageBackend,
+    StorageConfigurationError,
+    StorageError,
+    StorageObjectNotFoundError,
+    build_object_key,
+    build_project_prefix,
+    get_storage_backend,
+    reset_storage_backend_cache,
+)
 from app.templates import JAVA_STARTER_FILES, PYTHON_STARTER_FILES  # noqa: E402
+from scripts.backup_db_to_s3 import create_and_upload_backup  # noqa: E402
+from scripts.migrate_sqlite_files_to_storage import migrate_sqlite_files_to_storage  # noqa: E402
+from scripts.restore_db_from_s3 import restore_backup_from_storage  # noqa: E402
 
 
 def csrf_headers(client: TestClient) -> dict[str, str]:
@@ -54,19 +72,154 @@ def test_safe_migration_preserves_existing_data():
                 "VALUES ('u1', 'Legacy User', 'legacy', 'legacy@example.com', 'email', '2026-01-01T00:00:00Z')"
             )
         )
+        conn.execute(
+            text(
+                "CREATE TABLE file_nodes ("
+                "id TEXT PRIMARY KEY, project_id TEXT NOT NULL, path TEXT NOT NULL, "
+                "name TEXT NOT NULL, is_folder BOOLEAN NOT NULL, content TEXT NOT NULL, "
+                "created_at DATETIME NOT NULL, updated_at DATETIME NOT NULL)"
+            )
+        )
+        conn.execute(
+            text(
+                "INSERT INTO file_nodes (id, project_id, path, name, is_folder, content, created_at, updated_at) "
+                "VALUES ('n1', 'p1', 'main.py', 'main.py', 0, 'print(42)', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')"
+            )
+        )
     run_safe_migrations(eng)
     with eng.begin() as conn:
         cols = {row[1] for row in conn.execute(text("PRAGMA table_info(users)")).fetchall()}
         assert "email_verified" in cols and "updated_at" in cols
+        fn_cols = {row[1] for row in conn.execute(text("PRAGMA table_info(file_nodes)")).fetchall()}
+        assert {"object_key", "content_sha256", "content_size_bytes"} <= fn_cols
         row = conn.execute(text("SELECT name, email FROM users WHERE id='u1'")).fetchone()
         assert row == ("Legacy User", "legacy@example.com")
+        fn_row = conn.execute(text("SELECT content, object_key FROM file_nodes WHERE id='n1'")).fetchone()
+        assert fn_row == ("print(42)", None)
     eng.dispose()
-    print("[PASS] Safe SQLite schema migration preserves existing rows")
+    print("[PASS] Safe SQLite schema migration preserves existing users and legacy FileNode rows")
+
+
+def test_storage_adapters_and_s3_client():
+    # 1. Config validation fails closed if S3 is selected without valid non-placeholder bucket/region or production placeholders exist
+    for bad_cfg in (
+        dict(storage_provider="s3", s3_bucket="", aws_region="ap-south-1"),
+        dict(storage_provider="s3", s3_bucket="YOUR_PRIVATE_CODZ_S3_BUCKET", aws_region="ap-south-1"),
+        dict(storage_provider="s3", s3_bucket="my-real-bucket", aws_region=""),
+        dict(
+            app_env="production",
+            secret_key="x" * 32,
+            storage_provider="s3",
+            s3_bucket="my-real-bucket",
+            aws_region="ap-south-1",
+            frontend_url="https://YOUR_DOMAIN",
+        ),
+        dict(
+            app_env="production",
+            secret_key="REPLACE_WITH_AT_LEAST_32_RANDOM_BYTES",
+            storage_provider="s3",
+            s3_bucket="my-real-bucket",
+            aws_region="ap-south-1",
+            frontend_url="https://codz.example.net",
+        ),
+    ):
+        try:
+            Settings(**bad_cfg).validate_production_security()
+            raise AssertionError(f"Expected RuntimeError for invalid config: {bad_cfg}")
+        except RuntimeError:
+            pass
+    try:
+        S3StorageBackend(bucket="", region="ap-south-1")
+        raise AssertionError("Expected StorageConfigurationError")
+    except StorageConfigurationError:
+        pass
+
+    # 2. LocalStorageBackend traversal guard & CRUD
+    local_dir = _tmp_dir / "adapter_unit"
+    local = LocalStorageBackend(local_dir)
+    key = build_object_key("USER1", "PROJ1", "NODE1")
+    assert key == "users/USER1/projects/PROJ1/files/NODE1"
+    meta = local.put_text(key, "hello local storage")
+    assert meta.size_bytes == len(b"hello local storage")
+    assert local.exists(key) and local.get_text(key) == "hello local storage"
+    assert local.head(key).sha256 == meta.sha256
+    try:
+        local.get_bytes("../escape")
+        raise AssertionError("Expected path traversal error")
+    except StorageError:
+        pass
+    assert local.delete_prefix(build_project_prefix("USER1", "PROJ1")) == 1
+    assert not local.exists(key)
+
+    # 3. S3StorageBackend mocked boto3 client (upload, download, SSE, list, paginated delete_prefix, 404)
+    from botocore.exceptions import ClientError
+
+    objects: dict[str, dict] = {}
+
+    class MockBody:
+        def __init__(self, data: bytes):
+            self._data = data
+        def read(self):
+            return self._data
+        def close(self):
+            pass
+
+    class MockS3Client:
+        def put_object(self, Bucket, Key, Body, ContentType="", Metadata=None, ServerSideEncryption=None, **kw):
+            assert Bucket == "codz-private-test"
+            assert ServerSideEncryption == "AES256"
+            objects[Key] = {"Body": bytes(Body), "ContentType": ContentType, "Metadata": dict(Metadata or {}), "SSE": ServerSideEncryption}
+            return {"ETag": '"mock-etag"', "ServerSideEncryption": ServerSideEncryption}
+
+        def get_object(self, Bucket, Key):
+            if Key not in objects:
+                raise ClientError({"Error": {"Code": "NoSuchKey"}, "ResponseMetadata": {"HTTPStatusCode": 404}}, "GetObject")
+            return {"Body": MockBody(objects[Key]["Body"])}
+
+        def head_object(self, Bucket, Key):
+            if Key not in objects:
+                raise ClientError({"Error": {"Code": "404"}, "ResponseMetadata": {"HTTPStatusCode": 404}}, "HeadObject")
+            o = objects[Key]
+            return {"ContentLength": len(o["Body"]), "Metadata": o["Metadata"], "ETag": '"mock-etag"', "ContentType": o["ContentType"], "ServerSideEncryption": o["SSE"]}
+
+        def delete_object(self, Bucket, Key):
+            objects.pop(Key, None)
+            return {}
+
+        def list_objects_v2(self, Bucket, Prefix, ContinuationToken=None):
+            matched = sorted(k for k in objects if k.startswith(Prefix))
+            return {"Contents": [{"Key": k} for k in matched], "IsTruncated": False}
+
+        def delete_objects(self, Bucket, Delete):
+            deleted = []
+            for item in Delete["Objects"]:
+                k = item["Key"]
+                objects.pop(k, None)
+                deleted.append({"Key": k})
+            return {"Deleted": deleted, "Errors": []}
+
+    s3 = S3StorageBackend(bucket="codz-private-test", region="ap-south-1", client=MockS3Client())
+    s3_key = build_object_key("U9", "P9", "N9")
+    s3_meta = s3.put_text(s3_key, "public class Main {}")
+    assert s3_meta.server_side_encryption == "AES256"
+    assert s3.exists(s3_key)
+    assert s3.get_text(s3_key) == "public class Main {}"
+    assert s3.head(s3_key).sha256 == s3_meta.sha256
+    assert s3.delete_prefix(build_project_prefix("U9", "P9")) == 1
+    assert not s3.exists(s3_key)
+    try:
+        s3.get_text("users/U9/projects/P9/files/MISSING")
+        raise AssertionError("Expected StorageObjectNotFoundError")
+    except StorageObjectNotFoundError:
+        pass
+    print("[PASS] Storage adapters (Local FS + mocked boto3 S3 SSE, head, prefix delete, fail-closed config)")
 
 
 def run_all_tests():
     reset_rate_limits()
+    reset_storage_backend_cache()
     test_safe_migration_preserves_existing_data()
+    test_storage_adapters_and_s3_client()
 
     with TestClient(app) as client_a, TestClient(app) as client_b, TestClient(app) as anon:
         # 1. Health & Runtime info
@@ -667,7 +820,105 @@ def run_all_tests():
             auth_mod.settings.google_client_secret = ""
         print("[PASS] Google OAuth (state/nonce, cancel, expired, replay, ID token claims, safe linking, new user, HttpOnly session)")
 
-        # 8. Account deletion
+        # 8. Object storage behavior (SQLite metadata vs object store, immutable keys on rename, error handling, SQLite->S3 migration, S3 DB backup/restore)
+        storage = get_storage_backend()
+        reloaded_after_storage = client_a.get(f"/api/projects/{java_proj['id']}").json()
+        qs_api = next(n for n in reloaded_after_storage["nodes"] if n["path"] == "dsa/sorting/QuickSort.java")
+        assert "/* persisted */" in qs_api["content"]
+
+        with SessionLocal() as db:
+            alice_row = db.query(User).filter(User.email == "alice@gmail.com").first()
+            alice_id = alice_row.id
+            qs_db = db.query(FileNode).filter(FileNode.id == qs_api["id"]).first()
+            dsa_folder_db = db.query(FileNode).filter(FileNode.project_id == java_proj["id"], FileNode.path == "dsa").first()
+            dsa_folder_id = dsa_folder_db.id
+            # SQLite content column is empty while object_key follows users/{uid}/projects/{pid}/files/{nid}
+            assert qs_db.content == ""
+            expected_qs_key = build_object_key(alice_id, java_proj["id"], qs_db.id)
+            assert qs_db.object_key == expected_qs_key
+            assert qs_db.content_size_bytes == len(qs_api["content"].encode("utf-8"))
+            assert dsa_folder_db.is_folder and dsa_folder_db.object_key is None
+            assert storage.exists(expected_qs_key)
+
+        # Missing storage object must fail clearly (502) rather than returning silent empty content
+        storage.delete(expected_qs_key)
+        r_missing = client_a.get(f"/api/projects/{java_proj['id']}")
+        assert r_missing.status_code == 502
+        # Restore object and verify failed upload on overwrite does NOT overwrite existing object or mark saved
+        storage.put_text(expected_qs_key, qs_api["content"])
+        with patch.object(storage, "put_text", side_effect=StorageError("simulated S3 outage")):
+            r_fail_save = client_a.patch(
+                f"/api/projects/{java_proj['id']}/nodes/{qs_api['id']}",
+                headers=csrf_headers(client_a),
+                json={"content": "NEW UNSAVED CONTENT"},
+            )
+            assert r_fail_save.status_code == 503
+        assert "/* persisted */" in storage.get_text(expected_qs_key)
+
+        # Folder delete cleans up descendant objects in storage cleanly
+        r_del_folder = client_a.delete(
+            f"/api/projects/{java_proj['id']}/nodes/{dsa_folder_id}",
+            headers=csrf_headers(client_a),
+        )
+        assert r_del_folder.status_code == 200
+        assert not storage.exists(expected_qs_key)
+
+        # Existing SQLite -> Object Storage Migration script (--dry-run, failure preservation, --apply + idempotent resume)
+        with SessionLocal() as db:
+            legacy_proj = Project(
+                id=new_uuid(), user_id=alice_id, name="Legacy SQLite Project", language="python", entry_file="legacy.py", notes=""
+            )
+            db.add(legacy_proj)
+            db.flush()
+            leg_node = FileNode(
+                id=new_uuid(), project_id=legacy_proj.id, path="legacy.py", name="legacy.py", is_folder=False, content="print('from sqlite')"
+            )
+            db.add(leg_node)
+            db.commit()
+            leg_proj_id = legacy_proj.id
+            leg_node_id = leg_node.id
+
+        # Readable via API even BEFORE running migration
+        r_leg_before = client_a.get(f"/api/projects/{leg_proj_id}")
+        assert r_leg_before.status_code == 200 and "from sqlite" in r_leg_before.json()["nodes"][0]["content"]
+
+        # Dry run leaves DB unchanged
+        with SessionLocal() as db:
+            rep_dry = migrate_sqlite_files_to_storage(db, storage, apply=False)
+            assert rep_dry.migrated == 1
+        with SessionLocal() as db:
+            ln = db.query(FileNode).filter(FileNode.id == leg_node_id).first()
+            assert ln.object_key is None and ln.content == "print('from sqlite')"
+
+        # Failure during checksum readback keeps legacy SQLite content intact
+        with patch.object(storage, "get_bytes", return_value=b"corrupted"), SessionLocal() as db:
+            rep_bad = migrate_sqlite_files_to_storage(db, storage, apply=True, sqlite_db_path=_tmp_db)
+            assert rep_bad.failed == 1
+        with SessionLocal() as db:
+            ln = db.query(FileNode).filter(FileNode.id == leg_node_id).first()
+            assert ln.object_key is None and ln.content == "print('from sqlite')"
+
+        # Apply succeeds, creates backup, clears SQLite content, and second run skips idempotently
+        with SessionLocal() as db:
+            rep_apply = migrate_sqlite_files_to_storage(db, storage, apply=True, sqlite_db_path=_tmp_db)
+            assert rep_apply.migrated == 1 and rep_apply.failed == 0 and Path(rep_apply.backup_path).exists()
+        with SessionLocal() as db:
+            ln = db.query(FileNode).filter(FileNode.id == leg_node_id).first()
+            assert ln.content == "" and ln.object_key == build_object_key(alice_id, leg_proj_id, leg_node_id)
+            rep_idem = migrate_sqlite_files_to_storage(db, storage, apply=True)
+            assert rep_idem.migrated == 0 and rep_idem.skipped >= 1
+
+        # Database backup & restore via storage backups/ prefix
+        bkp_info = create_and_upload_backup(_tmp_db, _tmp_dir / "db_backups", storage)
+        assert bkp_info["object_key"].startswith("backups/codz_") and storage.exists(bkp_info["object_key"])
+        restored_copy = _tmp_dir / "restored_test.db"
+        restore_backup_from_storage(storage, str(bkp_info["object_key"]), restored_copy)
+        assert restored_copy.exists() and restored_copy.stat().st_size > 0
+        print("[PASS] Object storage lifecycle, immutable rename keys, error recovery, SQLite->S3 migration & backup/restore")
+
+        # 9. Account deletion & user prefix purge
+        with SessionLocal() as db:
+            bob_id = db.query(User).filter(User.email == "bob@gmail.com").first().id
         r_del = client_b.request(
             "DELETE",
             "/api/profile",
@@ -676,7 +927,8 @@ def run_all_tests():
         )
         assert r_del.status_code == 200
         assert client_b.get("/api/auth/me").status_code == 401
-        print("[PASS] Account deletion & cascade cleanup")
+        assert storage.list_prefix(f"users/{bob_id}/") == []
+        print("[PASS] Account deletion & cascade storage prefix cleanup")
 
     print("\nALL COMPREHENSIVE TESTS PASSED!")
 

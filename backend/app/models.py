@@ -1,6 +1,6 @@
 import uuid
 from datetime import datetime, timezone
-from sqlalchemy import Boolean, Column, DateTime, ForeignKey, String, Text, UniqueConstraint
+from sqlalchemy import Boolean, Column, DateTime, ForeignKey, Integer, String, Text, UniqueConstraint
 from sqlalchemy.orm import relationship
 
 from .database import Base
@@ -62,6 +62,9 @@ class FileNode(Base):
     name = Column(String(255), nullable=False)
     is_folder = Column(Boolean, nullable=False, default=False)
     content = Column(Text, nullable=False, default="")
+    object_key = Column(String(512), nullable=True, index=True)
+    content_sha256 = Column(String(64), nullable=True)
+    content_size_bytes = Column(Integer, nullable=True)
     created_at = Column(DateTime(timezone=True), default=utcnow, nullable=False)
     updated_at = Column(DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False)
 

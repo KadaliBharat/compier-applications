@@ -49,7 +49,12 @@ def run_safe_migrations(target_engine: Engine) -> None:
         "users": {
             "email_verified": "BOOLEAN NOT NULL DEFAULT 0",
             "updated_at": "DATETIME",
-        }
+        },
+        "file_nodes": {
+            "object_key": "VARCHAR(512)",
+            "content_sha256": "VARCHAR(64)",
+            "content_size_bytes": "INTEGER",
+        },
     }
 
     with target_engine.begin() as conn:
@@ -69,3 +74,8 @@ def run_safe_migrations(target_engine: Engine) -> None:
                     conn.execute(text(f"ALTER TABLE {table} ADD COLUMN {col_name} {col_def}"))
                     if col_name == "updated_at":
                         conn.execute(text(f"UPDATE {table} SET updated_at = created_at WHERE updated_at IS NULL"))
+        fn_exists = conn.execute(
+            text("SELECT name FROM sqlite_master WHERE type='table' AND name='file_nodes'")
+        ).fetchone()
+        if fn_exists:
+            conn.execute(text("CREATE INDEX IF NOT EXISTS ix_file_nodes_object_key ON file_nodes (object_key)"))

@@ -16,7 +16,8 @@ from sqlalchemy.orm import Session
 
 from .config import get_settings
 from .database import get_db
-from .models import AuthToken, FileNode, Project, User, UserSession
+from .models import AuthToken, FileNode, Project, User, UserSession, new_uuid
+from .storage import StorageError, build_object_key, get_storage_backend
 from .schemas import (
     AuthResponse,
     ChangePasswordRequest,
@@ -102,29 +103,59 @@ def seed_starter_projects(db: Session, user: User) -> None:
         ("Python Practice", "python", "main.py", PYTHON_STARTER_FILES),
         ("Java Practice", "java", "src/Main.java", JAVA_STARTER_FILES),
     ]
-    for proj_name, lang, entry, items in starter_specs:
-        project = Project(
-            user_id=user.id,
-            name=proj_name,
-            language=lang,
-            entry_file=entry,
-            notes=f"# {proj_name}\nUse this space for algorithm notes or problem statements.",
-        )
-        db.add(project)
-        db.flush()
-        for item in items:
-            node_name = item["path"].rsplit("/", 1)[-1]
-            db.add(
-                FileNode(
+    storage = get_storage_backend()
+    uploaded_keys: list[str] = []
+    try:
+        for proj_name, lang, entry, items in starter_specs:
+            project = Project(
+                id=new_uuid(),
+                user_id=user.id,
+                name=proj_name,
+                language=lang,
+                entry_file=entry,
+                notes=f"# {proj_name}\nUse this space for algorithm notes or problem statements.",
+            )
+            db.add(project)
+            db.flush()
+            for item in items:
+                node_name = item["path"].rsplit("/", 1)[-1]
+                node = FileNode(
+                    id=new_uuid(),
                     project_id=project.id,
                     path=item["path"],
                     name=node_name,
                     is_folder=item["is_folder"],
-                    content=item["content"],
+                    content="",
                 )
-            )
-    log_activity(db, user.id, "account_created", f"Created account @{user.username} with starter projects")
-    db.commit()
+                if not item["is_folder"]:
+                    key = build_object_key(user.id, project.id, node.id)
+                    meta = storage.put_text(key, item["content"], content_type="text/plain; charset=utf-8")
+                    uploaded_keys.append(meta.key)
+                    node.object_key = meta.key
+                    node.content_sha256 = meta.sha256
+                    node.content_size_bytes = meta.size_bytes
+                db.add(node)
+        log_activity(db, user.id, "account_created", f"Created account @{user.username} with starter projects")
+        db.commit()
+    except StorageError as exc:
+        db.rollback()
+        for k in uploaded_keys:
+            try:
+                storage.delete(k)
+            except Exception:
+                pass
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=f"Storage error initializing starter projects: {exc}",
+        )
+    except Exception:
+        db.rollback()
+        for k in uploaded_keys:
+            try:
+                storage.delete(k)
+            except Exception:
+                pass
+        raise
 
 
 def _create_session_and_cookies(

@@ -1,5 +1,7 @@
 import io
+import logging
 import zipfile
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from pathlib import PurePosixPath
 
@@ -9,7 +11,7 @@ from sqlalchemy.orm import Session
 
 from .auth import get_current_user
 from .database import get_db
-from .models import FileNode, Project, User
+from .models import FileNode, Project, User, new_uuid
 from .schemas import (
     BulkCreateNodesRequest,
     CreateNodeRequest,
@@ -22,9 +24,155 @@ from .schemas import (
     UpdateProjectRequest,
 )
 from .security import log_activity
+from .storage import (
+    StorageBackend,
+    StorageError,
+    StorageObjectNotFoundError,
+    build_object_key,
+    build_project_prefix,
+    get_storage_backend,
+)
 from .templates import JAVA_STARTER_FILES, PYTHON_STARTER_FILES
 
+logger = logging.getLogger("codz.projects")
 router = APIRouter(prefix="/api/projects", tags=["projects"])
+
+
+def _guess_content_type(path: str) -> str:
+    lower = (path or "").lower()
+    if lower.endswith(".json"):
+        return "application/json; charset=utf-8"
+    return "text/plain; charset=utf-8"
+
+
+def _assert_owned_object_key(user_id: str, project_id: str, object_key: str) -> None:
+    expected_prefix = build_project_prefix(user_id, project_id)
+    if not object_key.startswith(expected_prefix):
+        logger.error(
+            "Blocked cross-project object_key access: user_id=%s project_id=%s key=%s",
+            user_id,
+            project_id,
+            object_key,
+        )
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Invalid storage key ownership")
+
+
+def _upload_file_node(
+    storage: StorageBackend,
+    user_id: str,
+    project_id: str,
+    node: FileNode,
+    content: str,
+) -> tuple[str, bool]:
+    """Upload content for a non-folder FileNode and update its storage metadata.
+    Returns (object_key, is_newly_assigned_key).
+    """
+    is_new_key = not bool(node.object_key)
+    key = node.object_key or build_object_key(user_id, project_id, node.id)
+    _assert_owned_object_key(user_id, project_id, key)
+    meta = storage.put_text(key, content, content_type=_guess_content_type(node.path))
+    node.object_key = meta.key
+    node.content_sha256 = meta.sha256
+    node.content_size_bytes = meta.size_bytes
+    node.content = ""
+    return meta.key, is_new_key
+
+
+def _rollback_new_keys(storage: StorageBackend, keys: list[str]) -> None:
+    for key in keys:
+        try:
+            storage.delete(key)
+        except Exception as exc:
+            logger.warning("Cleanup warning after failed transaction for key=%s: %s", key, type(exc).__name__)
+
+
+def _read_node_content(storage: StorageBackend, user_id: str, node: FileNode) -> str:
+    if node.is_folder:
+        return ""
+    if node.object_key:
+        _assert_owned_object_key(user_id, node.project_id, node.object_key)
+        try:
+            return storage.get_text(node.object_key)
+        except StorageObjectNotFoundError as exc:
+            logger.error("Missing stored object for node_id=%s key=%s", node.id, node.object_key)
+            raise HTTPException(
+                status_code=status.HTTP_502_BAD_GATEWAY,
+                detail=f"File content for '{node.path}' is missing from object storage.",
+            ) from exc
+        except StorageError as exc:
+            logger.error("Storage read error for node_id=%s key=%s: %s", node.id, node.object_key, exc)
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="Failed to retrieve file content from object storage.",
+            ) from exc
+    # Backward-compatible read for pre-migration SQLite rows without an object_key
+    return node.content or ""
+
+
+def _serialize_nodes(
+    storage: StorageBackend,
+    user_id: str,
+    nodes: list[FileNode],
+    *,
+    overrides: dict[str, str] | None = None,
+) -> list[FileNodeOut]:
+    ordered = sorted(nodes, key=lambda n: (not n.is_folder, n.path.lower()))
+    overrides = overrides or {}
+    to_fetch = [n for n in ordered if not n.is_folder and n.id not in overrides and n.object_key]
+
+    fetched: dict[str, str] = {}
+    if len(to_fetch) == 1:
+        n = to_fetch[0]
+        fetched[n.id] = _read_node_content(storage, user_id, n)
+    elif len(to_fetch) > 1:
+        with ThreadPoolExecutor(max_workers=min(6, len(to_fetch))) as pool:
+            futures = [(n.id, pool.submit(_read_node_content, storage, user_id, n)) for n in to_fetch]
+            for nid, fut in futures:
+                fetched[nid] = fut.result()
+
+    out: list[FileNodeOut] = []
+    for n in ordered:
+        if n.is_folder:
+            content = ""
+        elif n.id in overrides:
+            content = overrides[n.id]
+        elif n.object_key:
+            content = fetched[n.id]
+        else:
+            content = n.content or ""
+        out.append(
+            FileNodeOut(
+                id=n.id,
+                project_id=n.project_id,
+                path=n.path,
+                name=n.name,
+                is_folder=n.is_folder,
+                content=content,
+                updated_at=n.updated_at,
+            )
+        )
+    return out
+
+
+def _project_with_files_out(
+    storage: StorageBackend,
+    user_id: str,
+    project: Project,
+    nodes: list[FileNode] | None = None,
+    *,
+    overrides: dict[str, str] | None = None,
+) -> ProjectWithFilesOut:
+    raw_nodes = list(nodes if nodes is not None else project.nodes)
+    return ProjectWithFilesOut(
+        id=project.id,
+        name=project.name,
+        language=project.language,
+        entry_file=project.entry_file,
+        notes=project.notes,
+        created_at=project.created_at,
+        updated_at=project.updated_at,
+        nodes=_serialize_nodes(storage, user_id, raw_nodes, overrides=overrides),
+    )
 
 
 def normalize_rel_path(raw: str) -> str:
@@ -92,8 +240,10 @@ def create_project(
 ):
     starter = JAVA_STARTER_FILES if body.language == "java" else PYTHON_STARTER_FILES
     entry = "src/Main.java" if body.language == "java" else "main.py"
+    storage = get_storage_backend()
 
     project = Project(
+        id=new_uuid(),
         user_id=current_user.id,
         name=body.name.strip(),
         language=body.language,
@@ -103,20 +253,38 @@ def create_project(
     db.add(project)
     db.flush()
 
-    for item in starter:
-        db.add(
-            FileNode(
+    new_keys: list[str] = []
+    created_nodes: list[FileNode] = []
+    content_map: dict[str, str] = {}
+    try:
+        for item in starter:
+            node = FileNode(
+                id=new_uuid(),
                 project_id=project.id,
                 path=item["path"],
                 name=item["path"].rsplit("/", 1)[-1],
                 is_folder=item["is_folder"],
-                content=item["content"],
+                content="",
             )
-        )
-    log_activity(db, current_user.id, "project_created", f"Created {body.language} project '{project.name}'", project.id)
-    db.commit()
-    db.refresh(project)
-    return project
+            if not item["is_folder"]:
+                key, _ = _upload_file_node(storage, current_user.id, project.id, node, item["content"])
+                new_keys.append(key)
+                content_map[node.id] = item["content"]
+            db.add(node)
+            created_nodes.append(node)
+        log_activity(db, current_user.id, "project_created", f"Created {body.language} project '{project.name}'", project.id)
+        db.commit()
+        db.refresh(project)
+    except StorageError as exc:
+        db.rollback()
+        _rollback_new_keys(storage, new_keys)
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=f"Storage error creating project: {exc}")
+    except Exception:
+        db.rollback()
+        _rollback_new_keys(storage, new_keys)
+        raise
+
+    return _project_with_files_out(storage, current_user.id, project, created_nodes, overrides=content_map)
 
 
 @router.post("/import", response_model=ProjectWithFilesOut, status_code=status.HTTP_201_CREATED)
@@ -137,7 +305,9 @@ def import_workspace(
         proj_name = f"{base_name} ({counter})"
         counter += 1
 
+    storage = get_storage_backend()
     project = Project(
+        id=new_uuid(),
         user_id=current_user.id,
         name=proj_name[:120],
         language=body.language,
@@ -148,39 +318,58 @@ def import_workspace(
     db.flush()
 
     seen_paths: set[str] = set()
-    for item in body.nodes:
-        norm_path = normalize_rel_path(item.path)
-        if norm_path in seen_paths:
-            continue
-        seen_paths.add(norm_path)
-        parts = norm_path.split("/")
-        for i in range(1, len(parts)):
-            parent_path = "/".join(parts[:i])
-            if parent_path not in seen_paths:
-                seen_paths.add(parent_path)
-                db.add(
-                    FileNode(
+    new_keys: list[str] = []
+    imported_nodes: list[FileNode] = []
+    content_map: dict[str, str] = {}
+    try:
+        for item in body.nodes:
+            norm_path = normalize_rel_path(item.path)
+            if norm_path in seen_paths:
+                continue
+            seen_paths.add(norm_path)
+            parts = norm_path.split("/")
+            for i in range(1, len(parts)):
+                parent_path = "/".join(parts[:i])
+                if parent_path not in seen_paths:
+                    seen_paths.add(parent_path)
+                    folder_node = FileNode(
+                        id=new_uuid(),
                         project_id=project.id,
                         path=parent_path,
                         name=parts[i - 1],
                         is_folder=True,
                         content="",
                     )
-                )
-        db.add(
-            FileNode(
+                    db.add(folder_node)
+                    imported_nodes.append(folder_node)
+            node = FileNode(
+                id=new_uuid(),
                 project_id=project.id,
                 path=norm_path,
                 name=parts[-1],
                 is_folder=item.is_folder,
-                content="" if item.is_folder else item.content,
+                content="",
             )
-        )
+            if not item.is_folder:
+                key, _ = _upload_file_node(storage, current_user.id, project.id, node, item.content)
+                new_keys.append(key)
+                content_map[node.id] = item.content
+            db.add(node)
+            imported_nodes.append(node)
 
-    log_activity(db, current_user.id, "guest_imported", f"Imported guest workspace '{project.name}'", project.id)
-    db.commit()
-    db.refresh(project)
-    return project
+        log_activity(db, current_user.id, "guest_imported", f"Imported guest workspace '{project.name}'", project.id)
+        db.commit()
+        db.refresh(project)
+    except StorageError as exc:
+        db.rollback()
+        _rollback_new_keys(storage, new_keys)
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=f"Storage error importing workspace: {exc}")
+    except Exception:
+        db.rollback()
+        _rollback_new_keys(storage, new_keys)
+        raise
+
+    return _project_with_files_out(storage, current_user.id, project, imported_nodes, overrides=content_map)
 
 
 @router.get("/{project_id}", response_model=ProjectWithFilesOut)
@@ -190,8 +379,8 @@ def get_project(
     db: Session = Depends(get_db),
 ):
     project = get_owned_project(db, project_id, current_user)
-    project.nodes.sort(key=lambda n: (not n.is_folder, n.path.lower()))
-    return project
+    storage = get_storage_backend()
+    return _project_with_files_out(storage, current_user.id, project)
 
 
 @router.patch("/{project_id}", response_model=ProjectOut)
@@ -232,9 +421,15 @@ def delete_project(
 ):
     project = get_owned_project(db, project_id, current_user)
     proj_name = project.name
+    prefix = build_project_prefix(current_user.id, project.id)
     log_activity(db, current_user.id, "project_deleted", f"Deleted project '{proj_name}'", None)
     db.delete(project)
     db.commit()
+    try:
+        storage = get_storage_backend()
+        storage.delete_prefix(prefix)
+    except Exception as exc:
+        logger.warning("Could not purge storage prefix=%s after project delete: %s", prefix, type(exc).__name__)
 
 
 @router.post("/{project_id}/nodes", response_model=list[FileNodeOut], status_code=status.HTTP_201_CREATED)
@@ -256,31 +451,44 @@ def create_node(
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=f"'{norm_path}' already exists")
 
     ensure_parent_folders(db, project.id, norm_path)
+    storage = get_storage_backend()
 
     node = FileNode(
+        id=new_uuid(),
         project_id=project.id,
         path=norm_path,
         name=PurePosixPath(norm_path).name,
         is_folder=body.is_folder,
-        content="" if body.is_folder else body.content,
+        content="",
     )
-    db.add(node)
-    project.updated_at = datetime.now(timezone.utc)
-    log_activity(
-        db,
-        current_user.id,
-        "folder_created" if body.is_folder else "file_created",
-        f"{'Folder' if body.is_folder else 'File'} '{norm_path}' in {project.name}",
-        project.id,
-    )
-    db.commit()
+    new_keys: list[str] = []
+    overrides: dict[str, str] = {}
+    try:
+        if not body.is_folder:
+            key, _ = _upload_file_node(storage, current_user.id, project.id, node, body.content)
+            new_keys.append(key)
+            overrides[node.id] = body.content
+        db.add(node)
+        project.updated_at = datetime.now(timezone.utc)
+        log_activity(
+            db,
+            current_user.id,
+            "folder_created" if body.is_folder else "file_created",
+            f"{'Folder' if body.is_folder else 'File'} '{norm_path}' in {project.name}",
+            project.id,
+        )
+        db.commit()
+    except StorageError as exc:
+        db.rollback()
+        _rollback_new_keys(storage, new_keys)
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=f"Storage upload failed: {exc}")
+    except Exception:
+        db.rollback()
+        _rollback_new_keys(storage, new_keys)
+        raise
 
-    return (
-        db.query(FileNode)
-        .filter(FileNode.project_id == project.id)
-        .order_by(FileNode.is_folder.desc(), FileNode.path.asc())
-        .all()
-    )
+    all_nodes = db.query(FileNode).filter(FileNode.project_id == project.id).all()
+    return _serialize_nodes(storage, current_user.id, all_nodes, overrides=overrides)
 
 
 @router.post("/{project_id}/nodes/bulk", response_model=list[FileNodeOut], status_code=status.HTTP_201_CREATED)
@@ -297,61 +505,85 @@ def bulk_create_nodes(
         for n in db.query(FileNode).filter(FileNode.project_id == project.id).all()
     }
     now = datetime.now(timezone.utc)
+    storage = get_storage_backend()
 
+    # Validate conflicts before uploading any objects to storage
     for item in body.nodes:
         norm_path = normalize_rel_path(item.path)
         parts = norm_path.split("/")
         for i in range(1, len(parts)):
             folder_path = "/".join(parts[:i])
-            if folder_path in existing_by_path:
-                if not existing_by_path[folder_path].is_folder:
-                    raise HTTPException(
-                        status_code=status.HTTP_409_CONFLICT,
-                        detail=f"Path conflict: '{folder_path}' is a file",
-                    )
-            else:
-                folder_node = FileNode(
-                    project_id=project.id,
-                    path=folder_path,
-                    name=parts[i - 1],
-                    is_folder=True,
-                    content="",
-                )
-                db.add(folder_node)
-                existing_by_path[folder_path] = folder_node
-
-        existing = existing_by_path.get(norm_path)
-        if existing:
-            if existing.is_folder != item.is_folder:
+            if folder_path in existing_by_path and not existing_by_path[folder_path].is_folder:
                 raise HTTPException(
                     status_code=status.HTTP_409_CONFLICT,
-                    detail=f"Type conflict at '{norm_path}'",
+                    detail=f"Path conflict: '{folder_path}' is a file",
                 )
-            if body.overwrite and not existing.is_folder and not item.is_folder:
-                existing.content = item.content
-                existing.updated_at = now
-        else:
-            new_node = FileNode(
-                project_id=project.id,
-                path=norm_path,
-                name=parts[-1],
-                is_folder=item.is_folder,
-                content="" if item.is_folder else item.content,
+        existing = existing_by_path.get(norm_path)
+        if existing and existing.is_folder != item.is_folder:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=f"Type conflict at '{norm_path}'",
             )
-            db.add(new_node)
-            existing_by_path[norm_path] = new_node
 
-    project.updated_at = now
-    file_count = sum(1 for i in body.nodes if not i.is_folder)
-    log_activity(db, current_user.id, "bulk_upload", f"Uploaded {file_count} files into {project.name}", project.id)
-    db.commit()
+    new_keys: list[str] = []
+    overrides: dict[str, str] = {}
+    try:
+        for item in body.nodes:
+            norm_path = normalize_rel_path(item.path)
+            parts = norm_path.split("/")
+            for i in range(1, len(parts)):
+                folder_path = "/".join(parts[:i])
+                if folder_path not in existing_by_path:
+                    folder_node = FileNode(
+                        id=new_uuid(),
+                        project_id=project.id,
+                        path=folder_path,
+                        name=parts[i - 1],
+                        is_folder=True,
+                        content="",
+                    )
+                    db.add(folder_node)
+                    existing_by_path[folder_path] = folder_node
 
-    return (
-        db.query(FileNode)
-        .filter(FileNode.project_id == project.id)
-        .order_by(FileNode.is_folder.desc(), FileNode.path.asc())
-        .all()
-    )
+            existing = existing_by_path.get(norm_path)
+            if existing:
+                if body.overwrite and not existing.is_folder and not item.is_folder:
+                    key, is_new = _upload_file_node(storage, current_user.id, project.id, existing, item.content)
+                    if is_new:
+                        new_keys.append(key)
+                    existing.updated_at = now
+                    overrides[existing.id] = item.content
+            else:
+                new_node = FileNode(
+                    id=new_uuid(),
+                    project_id=project.id,
+                    path=norm_path,
+                    name=parts[-1],
+                    is_folder=item.is_folder,
+                    content="",
+                )
+                if not item.is_folder:
+                    key, _ = _upload_file_node(storage, current_user.id, project.id, new_node, item.content)
+                    new_keys.append(key)
+                    overrides[new_node.id] = item.content
+                db.add(new_node)
+                existing_by_path[norm_path] = new_node
+
+        project.updated_at = now
+        file_count = sum(1 for i in body.nodes if not i.is_folder)
+        log_activity(db, current_user.id, "bulk_upload", f"Uploaded {file_count} files into {project.name}", project.id)
+        db.commit()
+    except StorageError as exc:
+        db.rollback()
+        _rollback_new_keys(storage, new_keys)
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=f"Bulk storage upload failed: {exc}")
+    except Exception:
+        db.rollback()
+        _rollback_new_keys(storage, new_keys)
+        raise
+
+    all_nodes = db.query(FileNode).filter(FileNode.project_id == project.id).all()
+    return _serialize_nodes(storage, current_user.id, all_nodes, overrides=overrides)
 
 
 @router.patch("/{project_id}/nodes/{node_id}", response_model=list[FileNodeOut])
@@ -423,21 +655,33 @@ def update_node(
             node.updated_at = now
             log_activity(db, current_user.id, "node_renamed", f"Renamed '{old_path}' -> '{new_path}'", project.id)
 
+    storage = get_storage_backend()
+    overrides: dict[str, str] = {}
+    new_keys: list[str] = []
+
     if body.content is not None and not node.is_folder:
-        node.content = body.content
+        try:
+            key, is_new = _upload_file_node(storage, current_user.id, project.id, node, body.content)
+            if is_new:
+                new_keys.append(key)
+        except StorageError as exc:
+            db.rollback()
+            raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=f"Could not save file to storage: {exc}")
         node.updated_at = now
+        overrides[node.id] = body.content
         # Avoid flooding activity log on every autosave keystroke; log at most once per 60s per file or rely on recent activity
         log_activity(db, current_user.id, "file_saved", f"Saved '{node.path}' in {project.name}", project.id)
 
     project.updated_at = now
-    db.commit()
+    try:
+        db.commit()
+    except Exception:
+        db.rollback()
+        _rollback_new_keys(storage, new_keys)
+        raise
 
-    return (
-        db.query(FileNode)
-        .filter(FileNode.project_id == project.id)
-        .order_by(FileNode.is_folder.desc(), FileNode.path.asc())
-        .all()
-    )
+    all_nodes = db.query(FileNode).filter(FileNode.project_id == project.id).all()
+    return _serialize_nodes(storage, current_user.id, all_nodes, overrides=overrides)
 
 
 @router.delete("/{project_id}/nodes/{node_id}", response_model=list[FileNodeOut])
@@ -453,22 +697,35 @@ def delete_node(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="File or folder not found")
 
     target_path = node.path
+    keys_to_delete: list[str] = []
     if node.is_folder:
+        descendants = (
+            db.query(FileNode)
+            .filter(FileNode.project_id == project.id, FileNode.path.like(f"{target_path}/%"))
+            .all()
+        )
+        keys_to_delete.extend([d.object_key for d in descendants if not d.is_folder and d.object_key])
         db.query(FileNode).filter(
             FileNode.project_id == project.id,
             FileNode.path.like(f"{target_path}/%"),
         ).delete(synchronize_session=False)
+    elif node.object_key:
+        keys_to_delete.append(node.object_key)
+
     db.delete(node)
     project.updated_at = datetime.now(timezone.utc)
     log_activity(db, current_user.id, "node_deleted", f"Deleted '{target_path}' from {project.name}", project.id)
     db.commit()
 
-    return (
-        db.query(FileNode)
-        .filter(FileNode.project_id == project.id)
-        .order_by(FileNode.is_folder.desc(), FileNode.path.asc())
-        .all()
-    )
+    storage = get_storage_backend()
+    for obj_key in keys_to_delete:
+        try:
+            storage.delete(obj_key)
+        except Exception as exc:
+            logger.warning("Failed deleting object key=%s after node removal: %s", obj_key, type(exc).__name__)
+
+    all_nodes = db.query(FileNode).filter(FileNode.project_id == project.id).all()
+    return _serialize_nodes(storage, current_user.id, all_nodes)
 
 
 @router.get("/{project_id}/export")
@@ -478,9 +735,11 @@ def export_project_zip(
     db: Session = Depends(get_db),
 ):
     project = get_owned_project(db, project_id, current_user)
+    storage = get_storage_backend()
     buf = io.BytesIO()
+    serialized = _serialize_nodes(storage, current_user.id, list(project.nodes))
     with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
-        for node in project.nodes:
+        for node in serialized:
             if not node.is_folder:
                 zf.writestr(node.path, node.content or "")
     buf.seek(0)

@@ -51,6 +51,14 @@ class Settings(BaseSettings):
     google_redirect_uri: str = "http://localhost:8000/api/auth/google/callback"
     frontend_url: str = "http://localhost:5173"
 
+    # Object Storage (AWS S3 in production via EC2 IAM role; local FS in dev/test)
+    storage_provider: str = "local"  # local | s3
+    storage_local_root: str = "./data/object-storage"
+    aws_region: str = "ap-south-1"
+    s3_bucket: str = ""
+    s3_sse_algorithm: str = "AES256"
+    s3_kms_key_id: str = ""
+
     model_config = SettingsConfigDict(
         env_file=str(Path(__file__).resolve().parent.parent / ".env"),
         env_file_encoding="utf-8",
@@ -78,16 +86,63 @@ class Settings(BaseSettings):
         return bool(self.smtp_host.strip() and self.smtp_from.strip())
 
     def validate_production_security(self) -> None:
+        placeholder_tokens = (
+            "replace_with",
+            "your_bucket",
+            "your_private_codz",
+            "your_ec2_public_ip",
+            "your_domain",
+            "yourdomain.com",
+            "your_client_id",
+            "your_client_secret",
+            "changeme",
+            "<your_",
+        )
+
+        def _has_placeholder(val: str) -> bool:
+            low = (val or "").strip().lower()
+            return any(tok in low for tok in placeholder_tokens)
+
+        provider = (self.storage_provider or "").strip().lower()
+        if provider == "s3":
+            if (
+                not self.s3_bucket.strip()
+                or not self.aws_region.strip()
+                or _has_placeholder(self.s3_bucket)
+                or _has_placeholder(self.aws_region)
+            ):
+                raise RuntimeError(
+                    "FATAL: Valid non-placeholder S3_BUCKET and AWS_REGION must be configured when STORAGE_PROVIDER=s3."
+                )
+        elif provider == "local":
+            if not self.storage_local_root.strip():
+                raise RuntimeError("FATAL: STORAGE_LOCAL_ROOT cannot be empty when STORAGE_PROVIDER=local.")
+        else:
+            raise RuntimeError(f"FATAL: Unsupported STORAGE_PROVIDER='{self.storage_provider}'.")
+
         if self.app_env.lower() == "production":
             if (
                 not self.secret_key
-                or len(self.secret_key) < 32
+                or len(self.secret_key.strip()) < 32
                 or "change" in self.secret_key.lower()
                 or "dev-only" in self.secret_key.lower()
+                or _has_placeholder(self.secret_key)
             ):
                 raise RuntimeError(
-                    "FATAL: SECRET_KEY must be at least 32 random characters in production."
+                    "FATAL: SECRET_KEY must be at least 32 random characters with no placeholders in production."
                 )
+            for field_name, field_val in (
+                ("CORS_ORIGINS", self.cors_origins),
+                ("FRONTEND_URL", self.frontend_url),
+                ("GOOGLE_REDIRECT_URI", self.google_redirect_uri),
+                ("GOOGLE_CLIENT_ID", self.google_client_id),
+                ("GOOGLE_CLIENT_SECRET", self.google_client_secret),
+                ("SMTP_FROM", self.smtp_from),
+            ):
+                if field_val and _has_placeholder(field_val):
+                    raise RuntimeError(
+                        f"FATAL: {field_name} contains an example/placeholder value in production."
+                    )
 
 
 @lru_cache

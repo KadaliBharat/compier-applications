@@ -20,6 +20,7 @@ from .schemas import (
     UserOut,
 )
 from .security import log_activity
+from .storage import build_user_prefix, get_storage_backend
 
 router = APIRouter(prefix="/api/profile", tags=["profile"])
 
@@ -208,7 +209,13 @@ def delete_account(
         if not body.password or not verify_password(body.password, current_user.password_hash):
             raise HTTPException(status_code=403, detail="Password verification failed")
 
+    uid = current_user.id
     db.delete(current_user)
     db.commit()
+    try:
+        storage = get_storage_backend()
+        storage.delete_prefix(build_user_prefix(uid))
+    except Exception:
+        pass
     _clear_auth_cookies(response)
     return {"status": "account_deleted"}

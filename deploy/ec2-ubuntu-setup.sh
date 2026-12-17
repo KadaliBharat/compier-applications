@@ -22,8 +22,8 @@ export DEBIAN_FRONTEND=noninteractive
 apt-get update -y
 apt-get install -y python3 python3-venv python3-pip openjdk-21-jdk nginx curl rsync openssl bubblewrap sqlite3 util-linux
 
-if ! command -v node >/dev/null 2>&1 || [ "$(node -v | sed 's/v//' | cut -d. -f1)" -lt 20 ]; then
-  curl -fsSL https://deb.nodesource.com/setup_20.x | bash -
+if ! command -v node >/dev/null 2>&1 || [ "$(node -v | sed 's/v//' | cut -d. -f1)" -lt 24 ]; then
+  curl -fsSL https://deb.nodesource.com/setup_24.x | bash -
   apt-get install -y nodejs
 fi
 
@@ -78,7 +78,76 @@ if [ ! -f "${APP_DIR}/backend/.env" ]; then
   sed -i "s|http://YOUR_EC2_PUBLIC_IP,https://YOUR_DOMAIN|http://${PUBLIC_IP},http://localhost|g" "${APP_DIR}/backend/.env"
   sed -i "s|FRONTEND_URL=https://YOUR_DOMAIN|FRONTEND_URL=http://${PUBLIC_IP}|g" "${APP_DIR}/backend/.env"
   sed -i "s|GOOGLE_REDIRECT_URI=https://YOUR_DOMAIN/api/auth/google/callback|GOOGLE_REDIRECT_URI=http://${PUBLIC_IP}/api/auth/google/callback|g" "${APP_DIR}/backend/.env"
+  echo "Created initial ${APP_DIR}/backend/.env from template."
+else
+  echo "Preserving existing ${APP_DIR}/backend/.env (not overwriting)."
 fi
+
+echo "=== [4.5/8] Pre-deployment configuration validation ==="
+cd "${APP_DIR}/backend"
+.venv/bin/python - <<'PY'
+import sys
+from pathlib import Path
+from dotenv import dotenv_values
+from app.config import Settings
+
+env_path = Path(".env")
+vals = dotenv_values(env_path)
+
+required_exact = {
+    "APP_ENV": "production",
+    "STORAGE_PROVIDER": "s3",
+    "STRICT_SANDBOX": "true",
+    "SANDBOX_MODE": "bwrap",
+}
+errors = []
+for key, expected in required_exact.items():
+    actual = (vals.get(key) or "").strip().lower()
+    if actual != expected:
+        errors.append(f"{key} must be '{expected}' in production .env (got '{vals.get(key, '')}')")
+
+for non_empty_key in ("SECRET_KEY", "AWS_REGION", "S3_BUCKET"):
+    if not (vals.get(non_empty_key) or "").strip():
+        errors.append(f"{non_empty_key} must not be empty")
+
+placeholder_markers = (
+    "replace_with",
+    "your_bucket",
+    "your_private_codz",
+    "your_ec2_public_ip",
+    "your_domain",
+    "yourdomain.com",
+    "your_client_id",
+    "your_client_secret",
+    "dev-only",
+    "changeme",
+    "<your_",
+)
+for k, v in vals.items():
+    if not v:
+        continue
+    low = v.strip().lower()
+    for marker in placeholder_markers:
+        if marker in low:
+            errors.append(f"{k} contains placeholder/example value ('{marker}')")
+            break
+
+if not errors:
+    try:
+        cfg = Settings(_env_file=str(env_path))
+        cfg.validate_production_security()
+    except Exception as exc:
+        errors.append(str(exc))
+
+if errors:
+    print("PRE-DEPLOYMENT VALIDATION FAILED for /opt/codz-compiler/backend/.env:", file=sys.stderr)
+    for err in errors:
+        print(f"  - {err}", file=sys.stderr)
+    print("\nFix /opt/codz-compiler/backend/.env (preserving SECRET_KEY & existing data) and re-run deploy/ec2-ubuntu-setup.sh.", file=sys.stderr)
+    sys.exit(1)
+
+print("Pre-deployment .env validation PASSED (production, SECRET_KEY >= 32 chars, S3 configured, STRICT_SANDBOX=true, SANDBOX_MODE=bwrap).")
+PY
 
 echo "=== [5/8] Building React production bundle ==="
 cd "${APP_DIR}/frontend"
