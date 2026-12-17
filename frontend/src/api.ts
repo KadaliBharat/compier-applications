@@ -1,30 +1,36 @@
-import { AuthProviders, FileNode, Language, Project, User } from "./types";
+import { AuthProviders, DashboardData, FileNode, Language, Project, User } from "./types";
 
-const TOKEN_KEY = "codz_auth_token";
+let cachedCsrfToken = "";
 
-export function getStoredToken(): string | null {
-  return localStorage.getItem(TOKEN_KEY);
+function readCookie(name: string): string {
+  const match = document.cookie.match(new RegExp(`(?:^|; )${name}=([^;]*)`));
+  return match ? decodeURIComponent(match[1]) : "";
 }
 
-export function setStoredToken(token: string | null): void {
-  if (token) {
-    localStorage.setItem(TOKEN_KEY, token);
-  } else {
-    localStorage.removeItem(TOKEN_KEY);
-  }
+export function setCsrfToken(token: string): void {
+  if (token) cachedCsrfToken = token;
 }
 
 async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
-  const token = getStoredToken();
+  const method = (options.method || "GET").toUpperCase();
   const headers: Record<string, string> = {
     "Content-Type": "application/json",
     ...(options.headers as Record<string, string> | undefined),
   };
-  if (token) {
-    headers["Authorization"] = `Bearer ${token}`;
+
+  if (method !== "GET" && method !== "HEAD" && method !== "OPTIONS") {
+    const csrf = readCookie("codz_csrf") || cachedCsrfToken;
+    if (csrf) {
+      headers["X-CSRF-Token"] = csrf;
+    }
   }
 
-  const res = await fetch(path, { ...options, headers });
+  const res = await fetch(path, {
+    ...options,
+    credentials: "include",
+    headers,
+  });
+
   if (!res.ok) {
     let detail = `Request failed (${res.status})`;
     try {
@@ -47,41 +53,85 @@ async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
 }
 
 export const api = {
-  getAuthProviders: () => request<AuthProviders>("/api/auth/providers"),
+  getAuthProviders: async () => {
+    const res = await request<AuthProviders>("/api/auth/providers");
+    if (res.csrf_token) setCsrfToken(res.csrf_token);
+    return res;
+  },
 
-  registerEmail: (payload: { name: string; email: string; password: string; profession?: string }) =>
-    request<{ access_token: string; user: User }>("/api/auth/register", {
+  registerEmail: async (payload: { name: string; email: string; password: string; profession?: string }) => {
+    const res = await request<{ user: User; csrf_token: string }>("/api/auth/register", {
       method: "POST",
       body: JSON.stringify(payload),
+    });
+    setCsrfToken(res.csrf_token);
+    return res;
+  },
+
+  loginEmail: async (payload: { email: string; password: string }) => {
+    const res = await request<{ user: User; csrf_token: string }>("/api/auth/login", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    });
+    setCsrfToken(res.csrf_token);
+    return res;
+  },
+
+  logout: () => request<{ status: string }>("/api/auth/logout", { method: "POST" }),
+
+  forgotPassword: (email: string) =>
+    request<{ message: string }>("/api/auth/forgot-password", {
+      method: "POST",
+      body: JSON.stringify({ email }),
     }),
 
-  loginEmail: (payload: { email: string; password: string }) =>
-    request<{ access_token: string; user: User }>("/api/auth/login", {
+  resetPassword: (token: string, new_password: string) =>
+    request<{ status: string }>("/api/auth/reset-password", {
       method: "POST",
-      body: JSON.stringify(payload),
+      body: JSON.stringify({ token, new_password }),
     }),
 
-  registerQuick: (payload: { name: string; username?: string; profession?: string }) =>
-    request<{ access_token: string; user: User }>("/api/auth/quick-register", {
+  verifyEmail: (token: string) =>
+    request<{ status: string; email_verified: boolean }>("/api/auth/verify-email", {
       method: "POST",
-      body: JSON.stringify(payload),
+      body: JSON.stringify({ token }),
     }),
 
-  loginQuick: (payload: { username: string }) =>
-    request<{ access_token: string; user: User }>("/api/auth/quick-login", {
-      method: "POST",
-      body: JSON.stringify(payload),
-    }),
+  resendVerification: () =>
+    request<{ message: string }>("/api/auth/resend-verification", { method: "POST" }),
 
-  upgradeAccount: (payload: { email: string; password: string }) =>
-    request<User>("/api/auth/upgrade", {
+  changePassword: (current_password: string, new_password: string) =>
+    request<{ status: string }>("/api/auth/change-password", {
       method: "POST",
-      body: JSON.stringify(payload),
+      body: JSON.stringify({ current_password, new_password }),
     }),
 
   getMe: () => request<User>("/api/auth/me"),
 
   getGoogleAuthUrl: () => request<{ auth_url: string }>("/api/auth/google/login"),
+
+  // Profile & Dashboard
+  getDashboard: () => request<DashboardData>("/api/profile/dashboard"),
+
+  updateProfile: (payload: {
+    name?: string;
+    username?: string;
+    profession?: string;
+    avatar_url?: string;
+  }) =>
+    request<User>("/api/profile", {
+      method: "PATCH",
+      body: JSON.stringify(payload),
+    }),
+
+  revokeSession: (sessionId: string) =>
+    request<{ status: string }>(`/api/profile/sessions/${sessionId}/revoke`, { method: "POST" }),
+
+  deleteAccount: (confirmation: string, password?: string) =>
+    request<{ status: string }>("/api/profile", {
+      method: "DELETE",
+      body: JSON.stringify({ confirmation, password }),
+    }),
 
   // Projects & Files
   listProjects: () => request<Project[]>("/api/projects"),
@@ -150,9 +200,12 @@ export const api = {
     }),
 
   runtimeInfo: () =>
-    request<{ python_available: boolean; java_available: boolean; exec_timeout_sec: number }>(
-      "/api/runtime/info"
-    ),
+    request<{
+      python_available: boolean;
+      java_available: boolean;
+      exec_timeout_sec: number;
+      require_auth_for_execution: boolean;
+    }>("/api/runtime/info"),
 };
 
 export function getRunnerWsUrl(): string {

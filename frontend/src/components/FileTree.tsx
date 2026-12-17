@@ -113,6 +113,8 @@ export const FileTree: React.FC<FileTreeProps> = ({
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [renameValue, setRenameValue] = useState("");
   const [isDragOver, setIsDragOver] = useState(false);
+  const [ctxMenu, setCtxMenu] = useState<{ x: number; y: number; node: FileNode } | null>(null);
+  const [confirmDeleteNode, setConfirmDeleteNode] = useState<FileNode | null>(null);
   const uploadInputRef = useRef<HTMLInputElement | null>(null);
   const folderInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -314,7 +316,13 @@ export const FileTree: React.FC<FileTreeProps> = ({
         <div key={node.id}>
           <div
             style={{ paddingLeft: `${depth * 14 + 8}px` }}
+            onContextMenu={(e) => {
+              e.preventDefault();
+              e.stopPropagation();
+              setCtxMenu({ x: e.clientX, y: e.clientY, node });
+            }}
             onClick={() => {
+              setCtxMenu(null);
               if (renamingId === node.id) return;
               if (node.is_folder) toggleFolder(node.path);
               else onSelectFile(node.path);
@@ -427,7 +435,7 @@ export const FileTree: React.FC<FileTreeProps> = ({
                 <button
                   type="button"
                   title="Delete"
-                  onClick={() => onDeleteNode(node)}
+                  onClick={() => setConfirmDeleteNode(node)}
                   className="p-0.5 rounded hover:bg-red-500/20 text-slate-400 hover:text-red-400"
                 >
                   <Trash2 className="h-3 w-3" />
@@ -591,8 +599,142 @@ export const FileTree: React.FC<FileTreeProps> = ({
           isDark ? "border-slate-800 text-slate-500" : "border-slate-200 text-slate-500"
         }`}
       >
-        Drag &amp; drop folders or click <span className="text-blue-400 font-medium">Upload Folder</span>
+        Right-click or drag &amp; drop folders
       </div>
+
+      {/* Right-Click Context Menu */}
+      {ctxMenu && (
+        <div
+          className="fixed inset-0 z-50"
+          onClick={() => setCtxMenu(null)}
+          onContextMenu={(e) => {
+            e.preventDefault();
+            setCtxMenu(null);
+          }}
+        >
+          <div
+            style={{ top: ctxMenu.y, left: ctxMenu.x }}
+            onClick={(e) => e.stopPropagation()}
+            className={`fixed w-44 rounded-xl border shadow-2xl py-1 text-xs ${
+              isDark ? "bg-[#111827] border-slate-700 text-slate-200" : "bg-white border-slate-200 text-slate-800"
+            }`}
+          >
+            {ctxMenu.node.is_folder && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const p = ctxMenu.node.path;
+                    setCtxMenu(null);
+                    startCreate(p, false);
+                  }}
+                  className="w-full text-left px-3 py-1.5 hover:bg-blue-600/20"
+                >
+                  New File
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const p = ctxMenu.node.path;
+                    setCtxMenu(null);
+                    startCreate(p, true);
+                  }}
+                  className="w-full text-left px-3 py-1.5 hover:bg-blue-600/20"
+                >
+                  New Subfolder
+                </button>
+              </>
+            )}
+            {!ctxMenu.node.is_folder &&
+              (ctxMenu.node.path.endsWith(".py") || ctxMenu.node.path.endsWith(".java")) && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const p = ctxMenu.node.path;
+                    setCtxMenu(null);
+                    onSetEntryFile(p);
+                  }}
+                  className="w-full text-left px-3 py-1.5 hover:bg-blue-600/20 text-emerald-400"
+                >
+                  Set as Main Entry
+                </button>
+              )}
+            <button
+              type="button"
+              onClick={() => {
+                const n = ctxMenu.node;
+                setCtxMenu(null);
+                startRename(n);
+              }}
+              className="w-full text-left px-3 py-1.5 hover:bg-blue-600/20"
+            >
+              Rename
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                navigator.clipboard.writeText(ctxMenu.node.path);
+                setCtxMenu(null);
+              }}
+              className="w-full text-left px-3 py-1.5 hover:bg-blue-600/20"
+            >
+              Copy Path
+            </button>
+            <div className="my-1 border-t border-slate-800" />
+            <button
+              type="button"
+              onClick={() => {
+                const n = ctxMenu.node;
+                setCtxMenu(null);
+                setConfirmDeleteNode(n);
+              }}
+              className="w-full text-left px-3 py-1.5 hover:bg-rose-500/20 text-rose-400"
+            >
+              Delete
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Delete Confirmation Dialog */}
+      {confirmDeleteNode && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4">
+          <div
+            className={`w-full max-w-xs rounded-2xl border p-5 shadow-2xl space-y-3 ${
+              isDark ? "bg-[#0d1323] border-slate-800 text-slate-100" : "bg-white border-slate-200 text-slate-900"
+            }`}
+          >
+            <h4 className="text-sm font-semibold">
+              Delete {confirmDeleteNode.is_folder ? "folder" : "file"} "{confirmDeleteNode.name}"?
+            </h4>
+            <p className="text-xs text-slate-400">
+              {confirmDeleteNode.is_folder
+                ? "All files and subfolders inside this folder will be permanently deleted."
+                : "This file will be permanently removed from the project."}
+            </p>
+            <div className="flex justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setConfirmDeleteNode(null)}
+                className="rounded-lg px-3 py-1.5 text-xs text-slate-400 hover:text-white"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={async () => {
+                  const target = confirmDeleteNode;
+                  setConfirmDeleteNode(null);
+                  await onDeleteNode(target);
+                }}
+                className="rounded-lg bg-rose-600 hover:bg-rose-500 px-3.5 py-1.5 text-xs font-semibold text-white"
+              >
+                Delete
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

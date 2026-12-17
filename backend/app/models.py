@@ -22,13 +22,18 @@ class User(Base):
     username = Column(String(80), unique=True, index=True, nullable=False)
     email = Column(String(255), unique=True, index=True, nullable=True)
     password_hash = Column(String(255), nullable=True)
+    email_verified = Column(Boolean, nullable=False, default=False)
     profession = Column(String(120), nullable=True, default="Learner")
-    auth_provider = Column(String(32), nullable=False, default="email")  # email | quick | google
+    auth_provider = Column(String(32), nullable=False, default="email")  # email | google
     google_sub = Column(String(255), unique=True, nullable=True)
-    avatar_url = Column(String(512), nullable=True)
+    avatar_url = Column(Text, nullable=True)
     created_at = Column(DateTime(timezone=True), default=utcnow, nullable=False)
+    updated_at = Column(DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=True)
 
     projects = relationship("Project", back_populates="owner", cascade="all, delete-orphan")
+    activities = relationship("ActivityLog", back_populates="user", cascade="all, delete-orphan")
+    sessions = relationship("UserSession", back_populates="user", cascade="all, delete-orphan")
+    tokens = relationship("AuthToken", back_populates="user", cascade="all, delete-orphan")
 
 
 class Project(Base):
@@ -61,3 +66,46 @@ class FileNode(Base):
     updated_at = Column(DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False)
 
     project = relationship("Project", back_populates="nodes")
+
+
+class ActivityLog(Base):
+    __tablename__ = "activity_logs"
+
+    id = Column(String(36), primary_key=True, default=new_uuid)
+    user_id = Column(String(36), ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+    project_id = Column(String(36), ForeignKey("projects.id", ondelete="SET NULL"), nullable=True, index=True)
+    action = Column(String(64), nullable=False)
+    details = Column(String(512), nullable=False, default="")
+    created_at = Column(DateTime(timezone=True), default=utcnow, nullable=False, index=True)
+
+    user = relationship("User", back_populates="activities")
+
+
+class UserSession(Base):
+    __tablename__ = "user_sessions"
+
+    id = Column(String(36), primary_key=True, default=new_uuid)
+    user_id = Column(String(36), ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+    jti = Column(String(64), unique=True, nullable=False, index=True)
+    user_agent = Column(String(255), nullable=False, default="Unknown")
+    ip_address = Column(String(64), nullable=False, default="unknown")
+    created_at = Column(DateTime(timezone=True), default=utcnow, nullable=False)
+    last_seen_at = Column(DateTime(timezone=True), default=utcnow, nullable=False)
+    expires_at = Column(DateTime(timezone=True), nullable=False)
+    revoked_at = Column(DateTime(timezone=True), nullable=True)
+
+    user = relationship("User", back_populates="sessions")
+
+
+class AuthToken(Base):
+    __tablename__ = "auth_tokens"
+
+    id = Column(String(36), primary_key=True, default=new_uuid)
+    user_id = Column(String(36), ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+    token_hash = Column(String(128), unique=True, nullable=False, index=True)
+    purpose = Column(String(32), nullable=False)  # verify_email | reset_password
+    expires_at = Column(DateTime(timezone=True), nullable=False)
+    used_at = Column(DateTime(timezone=True), nullable=True)
+    created_at = Column(DateTime(timezone=True), default=utcnow, nullable=False)
+
+    user = relationship("User", back_populates="tokens")

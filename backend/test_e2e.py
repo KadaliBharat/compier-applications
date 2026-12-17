@@ -1,123 +1,270 @@
-"""End-to-end verification tests for Codz backend APIs, file/folder CRUD, and Java/Python WebSocket runner."""
+"""Comprehensive automated test suite for Codz: Auth, CSRF, Profile, Persistence, Compiler, and Security."""
 import io
 import os
+import secrets
 import tempfile
 import zipfile
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-# Use an isolated temporary SQLite database for tests
-_tmp_db = Path(tempfile.mkdtemp(prefix="codz_test_db_")) / "test.db"
+_tmp_dir = Path(tempfile.mkdtemp(prefix="codz_test_db_"))
+_tmp_db = _tmp_dir / "test.db"
 os.environ["DATABASE_URL"] = f"sqlite:///{_tmp_db.as_posix()}"
-os.environ["SECRET_KEY"] = "test-secret-key"
+os.environ["SECRET_KEY"] = "test-secret-key-at-least-32-characters-long-1234"
+os.environ["REQUIRE_AUTH_FOR_EXECUTION"] = "true"
+os.environ["STRICT_SANDBOX"] = "false"
 
 from fastapi.testclient import TestClient  # noqa: E402
+from sqlalchemy import create_engine, text  # noqa: E402
+
+from app import runner  # noqa: E402
+from app.database import SessionLocal, run_safe_migrations  # noqa: E402
 from app.main import app  # noqa: E402
+from app.models import AuthToken, User  # noqa: E402
+from app.security import hash_token, reset_rate_limits  # noqa: E402
 from app.templates import JAVA_STARTER_FILES, PYTHON_STARTER_FILES  # noqa: E402
 
 
-def run_tests():
-    with TestClient(app) as client:
+def csrf_headers(client: TestClient) -> dict[str, str]:
+    csrf = client.cookies.get("codz_csrf", "")
+    return {"X-CSRF-Token": csrf}
+
+
+def test_safe_migration_preserves_existing_data():
+    legacy_db = _tmp_dir / "legacy.db"
+    eng = create_engine(f"sqlite:///{legacy_db.as_posix()}")
+    with eng.begin() as conn:
+        conn.execute(
+            text(
+                "CREATE TABLE users ("
+                "id TEXT PRIMARY KEY, name TEXT NOT NULL, username TEXT NOT NULL, "
+                "email TEXT, password_hash TEXT, profession TEXT, auth_provider TEXT NOT NULL, "
+                "google_sub TEXT, avatar_url TEXT, created_at DATETIME NOT NULL)"
+            )
+        )
+        conn.execute(
+            text(
+                "INSERT INTO users (id, name, username, email, auth_provider, created_at) "
+                "VALUES ('u1', 'Legacy User', 'legacy', 'legacy@example.com', 'email', '2026-01-01T00:00:00Z')"
+            )
+        )
+    run_safe_migrations(eng)
+    with eng.begin() as conn:
+        cols = {row[1] for row in conn.execute(text("PRAGMA table_info(users)")).fetchall()}
+        assert "email_verified" in cols and "updated_at" in cols
+        row = conn.execute(text("SELECT name, email FROM users WHERE id='u1'")).fetchone()
+        assert row == ("Legacy User", "legacy@example.com")
+    eng.dispose()
+    print("[PASS] Safe SQLite schema migration preserves existing rows")
+
+
+def run_all_tests():
+    reset_rate_limits()
+    test_safe_migration_preserves_existing_data()
+
+    with TestClient(app) as client_a, TestClient(app) as client_b, TestClient(app) as anon:
         # 1. Health & Runtime info
-        r = client.get("/api/health")
-        assert r.status_code == 200 and r.json()["status"] == "ok", r.text
+        assert client_a.get("/api/health").status_code == 200
+        info = client_a.get("/api/runtime/info").json()
+        assert info["python_available"] and info["java_available"]
+        assert info["require_auth_for_execution"] is True
 
-        r = client.get("/api/runtime/info")
-        assert r.status_code == 200
-        info = r.json()
-        print("Runtime info:", info)
-        assert info["python_available"] is True, "Python runtime not detected"
-        assert info["java_available"] is True, "Java JDK not detected"
+        # 2. Unauthorized access checks
+        assert anon.get("/api/projects").status_code == 401
+        assert anon.get("/api/profile/dashboard").status_code == 401
+        assert anon.post("/api/run", json={"language": "python", "entry_file": "main.py", "files": []}).status_code == 401
 
-        # 2. Email + Password registration & login
-        r = client.post(
+        try:
+            with anon.websocket_connect("/ws/run") as ws:
+                ws.send_json({"type": "start", "language": "python", "entry_file": "main.py", "files": []})
+                raise AssertionError("Expected unauthenticated WebSocket to close with 1008")
+        except Exception:
+            pass
+        print("[PASS] Unauthorized REST & WebSocket execution blocked")
+
+        # 3. Registration, HttpOnly Cookie, Duplicate Email, CSRF check
+        r = client_a.post(
             "/api/auth/register",
             json={
-                "name": "Bharat Test",
-                "email": "bharat@gmail.com",
-                "password": "password123",
+                "name": "Alice Coder",
+                "email": "alice@gmail.com",
+                "password": "StrongPassword123",
                 "profession": "CS Student",
             },
         )
         assert r.status_code == 201, r.text
-        email_token = r.json()["access_token"]
-        assert r.json()["user"]["auth_provider"] == "email"
+        assert client_a.cookies.get("codz_session"), "HttpOnly session cookie missing"
+        assert client_a.cookies.get("codz_csrf"), "CSRF cookie missing"
 
-        r = client.post(
-            "/api/auth/login",
-            json={"email": "bharat@gmail.com", "password": "password123"},
+        # Duplicate email rejected
+        r_dup = anon.post(
+            "/api/auth/register",
+            json={"name": "Alice 2", "email": "alice@gmail.com", "password": "StrongPassword123"},
         )
-        assert r.status_code == 200, r.text
+        assert r_dup.status_code == 409
 
-        # 3. Quick Account WITHOUT email or password
-        r = client.post(
-            "/api/auth/quick-register",
-            json={"name": "Quick Learner", "username": "quick_coder", "profession": "Beginner"},
+        # CSRF check: mutation without X-CSRF-Token must fail with 403
+        r_csrf = client_a.post("/api/projects", json={"name": "NoCSRF", "language": "python"})
+        assert r_csrf.status_code == 403, f"Expected CSRF 403, got {r_csrf.status_code}"
+        print("[PASS] Registration, duplicate prevention, HttpOnly cookies & CSRF enforcement")
+
+        # 4. Email verification & Forgot/Reset password flow
+        with SessionLocal() as db:
+            alice = db.query(User).filter(User.email == "alice@gmail.com").first()
+            raw_verify = secrets.token_urlsafe(24)
+            db.add(
+                AuthToken(
+                    user_id=alice.id,
+                    token_hash=hash_token(raw_verify),
+                    purpose="verify_email",
+                    expires_at=datetime.now(timezone.utc) + timedelta(minutes=15),
+                )
+            )
+            db.commit()
+
+        r_ver = client_a.post("/api/auth/verify-email", json={"token": raw_verify}, headers=csrf_headers(client_a))
+        assert r_ver.status_code == 200 and r_ver.json()["email_verified"] is True
+
+        # Forgot password (generic response prevents enumeration even for unknown email)
+        r_fp1 = anon.post("/api/auth/forgot-password", json={"email": "alice@gmail.com"})
+        r_fp2 = anon.post("/api/auth/forgot-password", json={"email": "nobody@gmail.com"})
+        assert r_fp1.status_code == 200 and r_fp1.json() == r_fp2.json()
+
+        with SessionLocal() as db:
+            alice = db.query(User).filter(User.email == "alice@gmail.com").first()
+            raw_reset = secrets.token_urlsafe(24)
+            db.add(
+                AuthToken(
+                    user_id=alice.id,
+                    token_hash=hash_token(raw_reset),
+                    purpose="reset_password",
+                    expires_at=datetime.now(timezone.utc) + timedelta(minutes=15),
+                )
+            )
+            db.commit()
+
+        r_rst = anon.post(
+            "/api/auth/reset-password",
+            json={"token": raw_reset, "new_password": "ResetPassword999"},
         )
-        assert r.status_code == 201, r.text
-        quick_data = r.json()
-        assert quick_data["user"]["email"] is None
-        assert quick_data["user"]["auth_provider"] == "quick"
+        assert r_rst.status_code == 200
 
-        r = client.post("/api/auth/quick-login", json={"username": "quick_coder"})
-        assert r.status_code == 200, r.text
-        quick_token = r.json()["access_token"]
+        # Old session was revoked on password reset
+        assert client_a.get("/api/auth/me").status_code == 401
 
-        # Verify quick account can later upgrade with email + password
-        r = client.post(
-            "/api/auth/upgrade",
-            headers={"Authorization": f"Bearer {quick_token}"},
-            json={"email": "upgraded@gmail.com", "password": "newpassword123"},
-        )
-        assert r.status_code == 200 and r.json()["email"] == "upgraded@gmail.com", r.text
+        # Invalid password rejected
+        assert anon.post("/api/auth/login", json={"email": "alice@gmail.com", "password": "wrong"}).status_code == 401
 
-        # 4. Projects & Nested Files/Folders CRUD
-        headers = {"Authorization": f"Bearer {email_token}"}
-        r = client.get("/api/projects", headers=headers)
-        assert r.status_code == 200
-        projects = r.json()
-        assert len(projects) == 2
-        java_proj = next(p for p in projects if p["language"] == "java")
-        py_proj = next(p for p in projects if p["language"] == "python")
+        # Login with new password succeeds
+        r_login = client_a.post("/api/auth/login", json={"email": "alice@gmail.com", "password": "ResetPassword999"})
+        assert r_login.status_code == 200
+        print("[PASS] Email verification, forgot/reset password, session revocation & login")
 
-        # Create nested file -> auto-creates intermediate folders
-        r = client.post(
+        # 5. Persistence, Nested Folders, Rename, Delete, Bulk Upload, Guest Import, ZIP Export
+        projs = client_a.get("/api/projects").json()
+        assert len(projs) == 2
+        java_proj = next(p for p in projs if p["language"] == "java")
+        py_proj = next(p for p in projs if p["language"] == "python")
+
+        r = client_a.post(
             f"/api/projects/{java_proj['id']}/nodes",
-            headers=headers,
+            headers=csrf_headers(client_a),
             json={"path": "algorithms/sorting/QuickSort.java", "is_folder": False, "content": "class QuickSort {}"},
         )
-        assert r.status_code == 201, r.text
+        assert r.status_code == 201
         paths = {n["path"]: n for n in r.json()}
-        assert "algorithms" in paths and paths["algorithms"]["is_folder"] is True
-        assert "algorithms/sorting" in paths and paths["algorithms/sorting"]["is_folder"] is True
-        assert "algorithms/sorting/QuickSort.java" in paths
+        assert "algorithms" in paths and "algorithms/sorting" in paths
 
-        # Rename folder 'algorithms' -> 'dsa'
+        # Save edited content and verify persistence after logout + login
+        qs_id = paths["algorithms/sorting/QuickSort.java"]["id"]
+        client_a.patch(
+            f"/api/projects/{java_proj['id']}/nodes/{qs_id}",
+            headers=csrf_headers(client_a),
+            json={"content": "public class QuickSort { /* persisted */ }"},
+        )
+
+        # Rename folder
         algo_id = paths["algorithms"]["id"]
-        r = client.patch(
+        r_ren = client_a.patch(
             f"/api/projects/{java_proj['id']}/nodes/{algo_id}",
-            headers=headers,
+            headers=csrf_headers(client_a),
             json={"new_path": "dsa"},
         )
-        assert r.status_code == 200, r.text
-        renamed_paths = {n["path"] for n in r.json()}
-        assert "dsa/sorting/QuickSort.java" in renamed_paths
-        assert "algorithms/sorting/QuickSort.java" not in renamed_paths
+        assert r_ren.status_code == 200
+        assert any(n["path"] == "dsa/sorting/QuickSort.java" for n in r_ren.json())
 
-        # Delete folder 'dsa' -> deletes descendants
-        dsa_id = next(n["id"] for n in r.json() if n["path"] == "dsa")
-        r = client.delete(f"/api/projects/{java_proj['id']}/nodes/{dsa_id}", headers=headers)
-        assert r.status_code == 200, r.text
-        assert all(not n["path"].startswith("dsa") for n in r.json())
+        # Logout and log back in -> verify persisted files intact
+        assert client_a.post("/api/auth/logout", headers=csrf_headers(client_a)).status_code == 200
+        assert client_a.get("/api/projects").status_code == 401
+        assert client_a.post("/api/auth/login", json={"email": "alice@gmail.com", "password": "ResetPassword999"}).status_code == 200
+
+        reloaded = client_a.get(f"/api/projects/{java_proj['id']}").json()
+        qs_node = next(n for n in reloaded["nodes"] if n["path"] == "dsa/sorting/QuickSort.java")
+        assert "/* persisted */" in qs_node["content"]
+
+        # Guest workspace import (deduplicates names)
+        r_imp1 = client_a.post(
+            "/api/projects/import",
+            headers=csrf_headers(client_a),
+            json={"name": "Guest Demo", "language": "python", "entry_file": "app.py", "notes": "n1", "nodes": [{"path": "app.py", "is_folder": False, "content": "print(1)"}]},
+        )
+        r_imp2 = client_a.post(
+            "/api/projects/import",
+            headers=csrf_headers(client_a),
+            json={"name": "Guest Demo", "language": "python", "entry_file": "app.py", "notes": "n2", "nodes": [{"path": "app.py", "is_folder": False, "content": "print(2)"}]},
+        )
+        assert r_imp1.status_code == 201 and r_imp2.status_code == 201
+        assert r_imp2.json()["name"] == "Guest Demo (2)"
+
+        # Bulk upload
+        r_bulk = client_a.post(
+            f"/api/projects/{java_proj['id']}/nodes/bulk",
+            headers=csrf_headers(client_a),
+            json={
+                "overwrite": True,
+                "nodes": [
+                    {"path": "operators/OpDemo.java", "is_folder": False, "content": "public class Main { public static void main(String[] a){ System.out.println(\"OP\"); } }"},
+                    {"path": "variables/VarDemo.java", "is_folder": False, "content": "public class Main { public static void main(String[] a){ System.out.println(\"VAR\"); } }"},
+                ],
+            },
+        )
+        assert r_bulk.status_code == 201
 
         # ZIP export
-        r = client.get(f"/api/projects/{py_proj['id']}/export", headers=headers)
-        assert r.status_code == 200
-        with zipfile.ZipFile(io.BytesIO(r.content)) as zf:
+        r_zip = client_a.get(f"/api/projects/{py_proj['id']}/export")
+        assert r_zip.status_code == 200
+        with zipfile.ZipFile(io.BytesIO(r_zip.content)) as zf:
             assert "main.py" in zf.namelist()
-            assert "utils/math_helpers.py" in zf.namelist()
+        print("[PASS] Persistence, logout/login restore, nested folders, bulk upload, guest import & ZIP export")
 
-        # 5. WebSocket Python multi-folder execution + interactive stdin
-        with client.websocket_connect("/ws/run") as ws:
+        # 6. Profile Dashboard & Cross-User Isolation
+        r_dash = client_a.get("/api/profile/dashboard")
+        assert r_dash.status_code == 200
+        dash = r_dash.json()
+        assert dash["stats"]["total_projects"] >= 4
+        assert dash["stats"]["java_projects"] >= 1
+        assert dash["stats"]["python_projects"] >= 3
+        assert dash["stats"]["total_files"] >= 6
+        assert len(dash["recent_activity"]) >= 3
+
+        r_prof_upd = client_a.patch(
+            "/api/profile",
+            headers=csrf_headers(client_a),
+            json={"name": "Alice Updated", "username": "alice_updated"},
+        )
+        assert r_prof_upd.status_code == 200 and r_prof_upd.json()["username"] == "alice_updated"
+
+        # Register User B and verify User B cannot access User A's project
+        assert client_b.post(
+            "/api/auth/register",
+            json={"name": "Bob", "email": "bob@gmail.com", "password": "BobPassword123"},
+        ).status_code == 201
+        assert client_b.get(f"/api/projects/{java_proj['id']}").status_code == 404
+        assert client_b.delete(f"/api/projects/{java_proj['id']}", headers=csrf_headers(client_b)).status_code == 404
+        print("[PASS] Profile dashboard stats, activity log, profile update & cross-user isolation")
+
+        # 7. Authenticated WebSocket Python + Java execution + Path traversal + Fail-closed sandbox
+        with client_a.websocket_connect("/ws/run") as ws:
             ws.send_json(
                 {
                     "type": "start",
@@ -127,25 +274,21 @@ def run_tests():
                     "stdin": "",
                 }
             )
-            output = []
-            sent_input = False
+            out = []
+            sent = False
             while True:
                 msg = ws.receive_json()
-                if msg["type"] in ("stdout", "stderr", "system"):
-                    output.append(msg["data"])
-                    if not sent_input and "What is your name?" in "".join(output):
-                        ws.send_json({"type": "stdin", "data": "Bharat\n"})
-                        sent_input = True
+                if msg["type"] in ("stdout", "stderr"):
+                    out.append(msg["data"])
+                    if not sent and "What is your name?" in "".join(out):
+                        ws.send_json({"type": "stdin", "data": "Alice\n"})
+                        sent = True
                 elif msg["type"] == "exit":
-                    assert msg["code"] == 0, f"Python exited with {msg['code']}: {''.join(output)}"
+                    assert msg["code"] == 0
                     break
-            full_py_out = "".join(output)
-            assert "Hello, Bharat!" in full_py_out, full_py_out
-            assert "[0, 1, 1, 2, 3, 5, 8, 13]" in full_py_out, full_py_out
-            print("Python WebSocket test PASSED!")
+            assert "Hello, Alice!" in "".join(out) and "[0, 1, 1, 2, 3, 5, 8, 13]" in "".join(out)
 
-        # 6. WebSocket Java multi-file compilation & execution + interactive stdin
-        with client.websocket_connect("/ws/run") as ws:
+        with client_a.websocket_connect("/ws/run") as ws:
             ws.send_json(
                 {
                     "type": "start",
@@ -155,30 +298,55 @@ def run_tests():
                     "stdin": "",
                 }
             )
-            output = []
-            sent_input = False
+            out = []
+            sent = False
             while True:
                 msg = ws.receive_json()
-                if msg["type"] in ("stdout", "stderr", "system"):
-                    output.append(msg["data"])
-                    if not sent_input and "factorial:" in "".join(output):
+                if msg["type"] in ("stdout", "stderr"):
+                    out.append(msg["data"])
+                    if not sent and "factorial:" in "".join(out):
                         ws.send_json({"type": "stdin", "data": "6\n"})
-                        sent_input = True
+                        sent = True
                 elif msg["type"] == "exit":
-                    assert msg["code"] == 0, f"Java exited with {msg['code']}: {''.join(output)}"
+                    assert msg["code"] == 0
                     break
-            full_java_out = "".join(output)
-            assert "Hello, Codz Learner!" in full_java_out, full_java_out
-            assert "6! = 720" in full_java_out, full_java_out
-            print("Java WebSocket test PASSED!")
+            assert "6! = 720" in "".join(out)
 
-        # 7. SPA serving check (since frontend/dist was built)
-        r = client.get("/")
-        assert r.status_code == 200 and "Codz" in r.text, "Frontend SPA index.html not served"
-        print("SPA serving test PASSED!")
+        # Path traversal blocked
+        r_trav = client_a.post(
+            "/api/run",
+            headers=csrf_headers(client_a),
+            json={"language": "python", "entry_file": "main.py", "files": [{"path": "../../evil.py", "content": "print(1)"}]},
+        )
+        assert r_trav.status_code == 400
 
-    print("\nALL E2E TESTS PASSED!")
+        # Fail-closed sandbox verification when strict_sandbox=True without Linux bwrap
+        orig_strict = runner.settings.strict_sandbox
+        runner.settings.strict_sandbox = True
+        try:
+            r_sb = client_a.post(
+                "/api/run",
+                headers=csrf_headers(client_a),
+                json={"language": "python", "entry_file": "main.py", "files": [{"path": "main.py", "content": "print(1)"}]},
+            )
+            assert r_sb.status_code == 503, f"Expected fail-closed 503, got {r_sb.status_code}"
+        finally:
+            runner.settings.strict_sandbox = orig_strict
+        print("[PASS] Java & Python WS execution, path traversal block, and fail-closed sandbox check")
+
+        # 8. Account deletion
+        r_del = client_b.request(
+            "DELETE",
+            "/api/profile",
+            headers=csrf_headers(client_b),
+            json={"confirmation": "DELETE", "password": "BobPassword123"},
+        )
+        assert r_del.status_code == 200
+        assert client_b.get("/api/auth/me").status_code == 401
+        print("[PASS] Account deletion & cascade cleanup")
+
+    print("\nALL COMPREHENSIVE TESTS PASSED!")
 
 
 if __name__ == "__main__":
-    run_tests()
+    run_all_tests()

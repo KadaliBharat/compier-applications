@@ -8,7 +8,7 @@ from pydantic import BaseModel, EmailStr, Field
 class EmailRegisterRequest(BaseModel):
     name: str = Field(..., min_length=1, max_length=120)
     email: EmailStr
-    password: str = Field(..., min_length=6, max_length=128)
+    password: str = Field(..., min_length=8, max_length=128)
     profession: Optional[str] = Field(default="Student / Developer", max_length=120)
 
 
@@ -17,21 +17,22 @@ class EmailLoginRequest(BaseModel):
     password: str = Field(..., min_length=1, max_length=128)
 
 
-class QuickRegisterRequest(BaseModel):
-    """Create a persistent account WITHOUT email or password (username-based)."""
-    name: str = Field(..., min_length=1, max_length=120)
-    username: Optional[str] = Field(default=None, min_length=2, max_length=60)
-    profession: Optional[str] = Field(default="Learner", max_length=120)
-
-
-class QuickLoginRequest(BaseModel):
-    username: str = Field(..., min_length=2, max_length=80)
-
-
-class UpgradeAccountRequest(BaseModel):
-    """Allow a quick-account user to attach an email and password later."""
+class ForgotPasswordRequest(BaseModel):
     email: EmailStr
-    password: str = Field(..., min_length=6, max_length=128)
+
+
+class ResetPasswordRequest(BaseModel):
+    token: str = Field(..., min_length=16, max_length=256)
+    new_password: str = Field(..., min_length=8, max_length=128)
+
+
+class VerifyEmailRequest(BaseModel):
+    token: str = Field(..., min_length=16, max_length=256)
+
+
+class ChangePasswordRequest(BaseModel):
+    current_password: str = Field(..., min_length=1, max_length=128)
+    new_password: str = Field(..., min_length=8, max_length=128)
 
 
 class UserOut(BaseModel):
@@ -39,18 +40,82 @@ class UserOut(BaseModel):
     name: str
     username: str
     email: Optional[str] = None
+    email_verified: bool
     profession: Optional[str] = None
     auth_provider: str
     avatar_url: Optional[str] = None
     created_at: datetime
+    updated_at: Optional[datetime] = None
 
     model_config = {"from_attributes": True}
 
 
 class AuthResponse(BaseModel):
-    access_token: str
-    token_type: str = "bearer"
     user: UserOut
+    csrf_token: str
+
+
+# --- Profile & Dashboard Schemas ---
+
+class ProfileUpdateRequest(BaseModel):
+    name: Optional[str] = Field(default=None, min_length=1, max_length=120)
+    username: Optional[str] = Field(default=None, min_length=2, max_length=60)
+    profession: Optional[str] = Field(default=None, max_length=120)
+    avatar_url: Optional[str] = Field(default=None, max_length=262144)
+
+
+class DeleteAccountRequest(BaseModel):
+    confirmation: str = Field(..., min_length=1, max_length=32)
+    password: Optional[str] = Field(default=None, max_length=128)
+
+
+class ProfileStatsOut(BaseModel):
+    total_projects: int
+    java_projects: int
+    python_projects: int
+    total_files: int
+    total_folders: int
+    last_saved_project: Optional[str] = None
+    last_active_at: Optional[datetime] = None
+
+
+class ProjectSummaryOut(BaseModel):
+    id: str
+    name: str
+    language: Literal["java", "python"]
+    entry_file: str
+    file_count: int
+    folder_count: int
+    created_at: datetime
+    updated_at: datetime
+
+
+class ActivityLogOut(BaseModel):
+    id: str
+    action: str
+    project_id: Optional[str] = None
+    details: str
+    created_at: datetime
+
+    model_config = {"from_attributes": True}
+
+
+class SessionOut(BaseModel):
+    id: str
+    user_agent: str
+    ip_address: str
+    created_at: datetime
+    last_seen_at: datetime
+    expires_at: datetime
+    is_current: bool = False
+
+
+class DashboardResponse(BaseModel):
+    user: UserOut
+    stats: ProfileStatsOut
+    projects: list[ProjectSummaryOut]
+    recent_activity: list[ActivityLogOut]
+    active_sessions: list[SessionOut]
 
 
 # --- Project & File Tree Schemas ---
@@ -108,7 +173,7 @@ class BulkNodeItem(BaseModel):
 
 
 class BulkCreateNodesRequest(BaseModel):
-    nodes: list[BulkNodeItem]
+    nodes: list[BulkNodeItem] = Field(..., max_length=500)
     overwrite: bool = True
 
 
@@ -128,7 +193,7 @@ class ImportWorkspaceRequest(BaseModel):
     language: Literal["java", "python"] = "python"
     entry_file: str = "main.py"
     notes: str = ""
-    nodes: list[ImportNodeItem] = []
+    nodes: list[ImportNodeItem] = Field(..., max_length=500)
 
 
 # --- Execution Schemas ---
@@ -141,5 +206,5 @@ class RunFileItem(BaseModel):
 class SyncRunRequest(BaseModel):
     language: Literal["java", "python"]
     entry_file: str
-    files: list[RunFileItem]
+    files: list[RunFileItem] = Field(..., max_length=200)
     stdin: str = ""

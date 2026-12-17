@@ -5,19 +5,41 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 class Settings(BaseSettings):
     app_name: str = "Codz Online Compiler"
-    secret_key: str = "dev-insecure-secret-change-in-production"
+    app_env: str = "development"  # development | production
+    secret_key: str = "dev-only-insecure-secret-key-change-before-production-32bytes"
     algorithm: str = "HS256"
     access_token_expire_minutes: int = 60 * 24 * 7  # 7 days
+
+    # Cookie & CSRF settings
+    cookie_name: str = "codz_session"
+    csrf_cookie_name: str = "codz_csrf"
+    cookie_secure: bool = False  # Set true when serving over HTTPS
+    cookie_samesite: str = "lax"
 
     database_url: str = "sqlite:///./data/codz.db"
     cors_origins: str = "http://localhost:5173,http://127.0.0.1:5173,http://localhost:8000"
 
     # Execution sandbox settings
-    exec_timeout_sec: int = 15
+    exec_timeout_sec: int = 12
     compile_timeout_sec: int = 15
     max_output_bytes: int = 262144  # 256 KB
     max_memory_mb: int = 256
-    allow_guest_execution: bool = True
+    max_processes: int = 24
+    max_file_size_mb: int = 8
+    max_concurrent_jobs: int = 3
+    max_payload_bytes: int = 2 * 1024 * 1024  # 2 MB workspace payload
+    require_auth_for_execution: bool = True
+    strict_sandbox: bool = False  # Set true on Linux production EC2 (enforces bwrap + unprivileged runner)
+    sandbox_mode: str = "auto"  # auto | bwrap | rlimit
+    sandbox_runner_user: str = "codzrunner"
+
+    # Optional SMTP for Email Verification & Password Reset
+    smtp_host: str = ""
+    smtp_port: int = 587
+    smtp_username: str = ""
+    smtp_password: str = ""
+    smtp_from: str = "noreply@codz.local"
+    smtp_use_tls: bool = True
 
     # Google OAuth 2.0 (optional)
     google_client_id: str = ""
@@ -38,6 +60,22 @@ class Settings(BaseSettings):
     @property
     def google_oauth_enabled(self) -> bool:
         return bool(self.google_client_id.strip() and self.google_client_secret.strip())
+
+    @property
+    def smtp_enabled(self) -> bool:
+        return bool(self.smtp_host.strip())
+
+    def validate_production_security(self) -> None:
+        if self.app_env.lower() == "production":
+            if (
+                not self.secret_key
+                or len(self.secret_key) < 32
+                or "change" in self.secret_key.lower()
+                or "dev-only" in self.secret_key.lower()
+            ):
+                raise RuntimeError(
+                    "FATAL: SECRET_KEY must be at least 32 random characters in production."
+                )
 
 
 @lru_cache

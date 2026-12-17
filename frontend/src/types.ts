@@ -5,17 +5,68 @@ export interface User {
   name: string;
   username: string;
   email: string | null;
+  email_verified: boolean;
   profession: string | null;
-  auth_provider: "email" | "quick" | "google";
+  auth_provider: "email" | "google";
   avatar_url: string | null;
   created_at: string;
+  updated_at?: string | null;
 }
 
 export interface AuthProviders {
   email_password: boolean;
-  quick_account: boolean;
   guest_mode: boolean;
   google_oauth: boolean;
+  smtp_configured: boolean;
+  require_auth_for_execution: boolean;
+  csrf_token?: string;
+}
+
+export interface ProfileStats {
+  total_projects: number;
+  java_projects: number;
+  python_projects: number;
+  total_files: number;
+  total_folders: number;
+  last_saved_project: string | null;
+  last_active_at: string | null;
+}
+
+export interface ProjectSummary {
+  id: string;
+  name: string;
+  language: Language;
+  entry_file: string;
+  file_count: number;
+  folder_count: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ActivityLogItem {
+  id: string;
+  action: string;
+  project_id: string | null;
+  details: string;
+  created_at: string;
+}
+
+export interface UserSessionItem {
+  id: string;
+  user_agent: string;
+  ip_address: string;
+  created_at: string;
+  last_seen_at: string;
+  expires_at: string;
+  is_current: boolean;
+}
+
+export interface DashboardData {
+  user: User;
+  stats: ProfileStats;
+  projects: ProjectSummary[];
+  recent_activity: ActivityLogItem[];
+  active_sessions: UserSessionItem[];
 }
 
 export interface FileNode {

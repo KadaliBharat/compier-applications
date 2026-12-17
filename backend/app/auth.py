@@ -7,28 +7,39 @@ from urllib.parse import urlencode
 import bcrypt
 import httpx
 import jwt
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, WebSocket, status
 from fastapi.responses import RedirectResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy.orm import Session
 
 from .config import get_settings
 from .database import get_db
-from .models import FileNode, Project, User
+from .models import AuthToken, FileNode, Project, User, UserSession
 from .schemas import (
     AuthResponse,
+    ChangePasswordRequest,
     EmailLoginRequest,
     EmailRegisterRequest,
-    QuickLoginRequest,
-    QuickRegisterRequest,
-    UpgradeAccountRequest,
+    ForgotPasswordRequest,
+    ResetPasswordRequest,
     UserOut,
+    VerifyEmailRequest,
+)
+from .security import (
+    check_rate_limit,
+    client_ip,
+    hash_token,
+    log_activity,
+    send_transactional_email,
+    verify_csrf,
 )
 from .templates import JAVA_STARTER_FILES, PYTHON_STARTER_FILES
 
 router = APIRouter(prefix="/api/auth", tags=["auth"])
 security = HTTPBearer(auto_error=False)
 settings = get_settings()
+
+OAUTH_STATE_COOKIE = "codz_oauth_state"
 
 
 def hash_password(password: str) -> str:
@@ -42,10 +53,8 @@ def verify_password(password: str, password_hash: str) -> bool:
         return False
 
 
-def create_access_token(user_id: str) -> str:
-    expire = datetime.now(timezone.utc) + timedelta(minutes=settings.access_token_expire_minutes)
-    payload = {"sub": user_id, "exp": expire}
-    return jwt.encode(payload, settings.secret_key, algorithm=settings.algorithm)
+def _ensure_utc(dt: datetime) -> datetime:
+    return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
 
 
 def slugify_username(raw: str) -> str:
@@ -66,7 +75,7 @@ def unique_username(db: Session, base: str) -> str:
 
 
 def seed_starter_projects(db: Session, user: User) -> None:
-    """Create starter Python and Java practice projects for a new user."""
+    """Create starter Python and Java practice projects for a newly registered user."""
     starter_specs = [
         ("Python Practice", "python", "main.py", PYTHON_STARTER_FILES),
         ("Java Practice", "java", "src/Main.java", JAVA_STARTER_FILES),
@@ -92,57 +101,171 @@ def seed_starter_projects(db: Session, user: User) -> None:
                     content=item["content"],
                 )
             )
+    log_activity(db, user.id, "account_created", f"Created account @{user.username} with starter projects")
     db.commit()
 
 
-def get_current_user(
-    credentials: Optional[HTTPAuthorizationCredentials] = Depends(security),
-    db: Session = Depends(get_db),
-) -> User:
-    if not credentials or not credentials.credentials:
-        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Not authenticated")
+def _create_session_and_cookies(
+    response: Response,
+    request: Request,
+    db: Session,
+    user: User,
+) -> tuple[str, str]:
+    now = datetime.now(timezone.utc)
+    expires_at = now + timedelta(minutes=settings.access_token_expire_minutes)
+    jti = secrets.token_urlsafe(24)
+
+    session = UserSession(
+        user_id=user.id,
+        jti=jti,
+        user_agent=(request.headers.get("user-agent") or "Unknown")[:255],
+        ip_address=client_ip(request),
+        expires_at=expires_at,
+    )
+    db.add(session)
+    db.commit()
+
+    jwt_token = jwt.encode(
+        {"sub": user.id, "jti": jti, "exp": expires_at},
+        settings.secret_key,
+        algorithm=settings.algorithm,
+    )
+    csrf_token = secrets.token_urlsafe(24)
+    max_age = settings.access_token_expire_minutes * 60
+
+    response.set_cookie(
+        key=settings.cookie_name,
+        value=jwt_token,
+        httponly=True,
+        secure=settings.cookie_secure,
+        samesite=settings.cookie_samesite,
+        max_age=max_age,
+        path="/",
+    )
+    response.set_cookie(
+        key=settings.csrf_cookie_name,
+        value=csrf_token,
+        httponly=False,
+        secure=settings.cookie_secure,
+        samesite=settings.cookie_samesite,
+        max_age=max_age,
+        path="/",
+    )
+    return jwt_token, csrf_token
+
+
+def _clear_auth_cookies(response: Response) -> None:
+    response.delete_cookie(key=settings.cookie_name, path="/")
+    response.delete_cookie(key=settings.csrf_cookie_name, path="/")
+
+
+def _issue_auth_token(db: Session, user: User, purpose: str, ttl_minutes: int = 30) -> str:
+    raw = secrets.token_urlsafe(32)
+    now = datetime.now(timezone.utc)
+    db.query(AuthToken).filter(
+        AuthToken.user_id == user.id,
+        AuthToken.purpose == purpose,
+        AuthToken.used_at.is_(None),
+    ).update({"used_at": now}, synchronize_session=False)
+
+    db.add(
+        AuthToken(
+            user_id=user.id,
+            token_hash=hash_token(raw),
+            purpose=purpose,
+            expires_at=now + timedelta(minutes=ttl_minutes),
+        )
+    )
+    db.commit()
+    return raw
+
+
+def _resolve_user_from_token(token: str, db: Session) -> tuple[User, Optional[UserSession]]:
     try:
-        payload = jwt.decode(credentials.credentials, settings.secret_key, algorithms=[settings.algorithm])
+        payload = jwt.decode(token, settings.secret_key, algorithms=[settings.algorithm])
         user_id = payload.get("sub")
+        jti = payload.get("jti")
         if not user_id:
             raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid token")
     except jwt.PyJWTError:
-        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid or expired token")
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid or expired session")
 
     user = db.query(User).filter(User.id == user_id).first()
     if not user:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="User not found")
-    return user
+
+    session_obj: Optional[UserSession] = None
+    if jti:
+        session_obj = db.query(UserSession).filter(UserSession.jti == jti, UserSession.user_id == user.id).first()
+        if not session_obj or session_obj.revoked_at is not None:
+            raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Session has been revoked")
+        if _ensure_utc(session_obj.expires_at) < datetime.now(timezone.utc):
+            raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Session expired")
+        session_obj.last_seen_at = datetime.now(timezone.utc)
+        db.commit()
+    return user, session_obj
 
 
-def get_optional_user(
+def get_current_auth(
+    request: Request,
     credentials: Optional[HTTPAuthorizationCredentials] = Depends(security),
     db: Session = Depends(get_db),
-) -> Optional[User]:
-    if not credentials or not credentials.credentials:
+    _: None = Depends(verify_csrf),
+) -> tuple[User, Optional[UserSession]]:
+    token = request.cookies.get(settings.cookie_name)
+    if not token and credentials and credentials.credentials:
+        token = credentials.credentials
+    if not token:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Authentication required")
+    return _resolve_user_from_token(token, db)
+
+
+def get_current_user(auth_ctx: tuple[User, Optional[UserSession]] = Depends(get_current_auth)) -> User:
+    return auth_ctx[0]
+
+
+def get_user_from_websocket(websocket: WebSocket, db: Session) -> Optional[User]:
+    token = websocket.cookies.get(settings.cookie_name)
+    if not token:
+        auth_header = websocket.headers.get("authorization", "")
+        if auth_header.lower().startswith("bearer "):
+            token = auth_header[7:].strip()
+    if not token:
         return None
     try:
-        payload = jwt.decode(credentials.credentials, settings.secret_key, algorithms=[settings.algorithm])
-        user_id = payload.get("sub")
-        if not user_id:
-            return None
-        return db.query(User).filter(User.id == user_id).first()
-    except jwt.PyJWTError:
+        user, _ = _resolve_user_from_token(token, db)
+        return user
+    except HTTPException:
         return None
 
 
 @router.get("/providers")
-def auth_providers():
+def auth_providers(request: Request, response: Response):
+    csrf = request.cookies.get(settings.csrf_cookie_name)
+    if not csrf:
+        csrf = secrets.token_urlsafe(24)
+        response.set_cookie(
+            key=settings.csrf_cookie_name,
+            value=csrf,
+            httponly=False,
+            secure=settings.cookie_secure,
+            samesite=settings.cookie_samesite,
+            max_age=settings.access_token_expire_minutes * 60,
+            path="/",
+        )
     return {
         "email_password": True,
-        "quick_account": True,
-        "guest_mode": settings.allow_guest_execution,
+        "guest_mode": True,
         "google_oauth": settings.google_oauth_enabled,
+        "smtp_configured": settings.smtp_enabled,
+        "require_auth_for_execution": settings.require_auth_for_execution,
+        "csrf_token": csrf,
     }
 
 
 @router.post("/register", response_model=AuthResponse, status_code=status.HTTP_201_CREATED)
-def register_with_email(body: EmailRegisterRequest, db: Session = Depends(get_db)):
+def register_with_email(body: EmailRegisterRequest, request: Request, response: Response, db: Session = Depends(get_db)):
+    check_rate_limit(f"register:{client_ip(request)}", max_requests=10, window_seconds=300)
     normalized_email = body.email.strip().lower()
     if db.query(User).filter(User.email == normalized_email).first():
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="An account with this email already exists")
@@ -153,7 +276,8 @@ def register_with_email(body: EmailRegisterRequest, db: Session = Depends(get_db
         username=uname,
         email=normalized_email,
         password_hash=hash_password(body.password),
-        profession=(body.profession or "Learner").strip(),
+        email_verified=False,
+        profession=(body.profession or "Student / Developer").strip(),
         auth_provider="email",
     )
     db.add(user)
@@ -161,81 +285,167 @@ def register_with_email(body: EmailRegisterRequest, db: Session = Depends(get_db
     db.refresh(user)
     seed_starter_projects(db, user)
 
-    token = create_access_token(user.id)
-    return AuthResponse(access_token=token, user=UserOut.model_validate(user))
+    verify_token = _issue_auth_token(db, user, "verify_email", ttl_minutes=60 * 24)
+    verify_link = f"{settings.frontend_url.rstrip('/')}/?verify_token={verify_token}"
+    send_transactional_email(
+        normalized_email,
+        "Verify your Codz account email",
+        f"Welcome to Codz!\n\nVerify your email by opening:\n{verify_link}\n",
+    )
+
+    _, csrf_token = _create_session_and_cookies(response, request, db, user)
+    return AuthResponse(user=UserOut.model_validate(user), csrf_token=csrf_token)
 
 
 @router.post("/login", response_model=AuthResponse)
-def login_with_email(body: EmailLoginRequest, db: Session = Depends(get_db)):
+def login_with_email(body: EmailLoginRequest, request: Request, response: Response, db: Session = Depends(get_db)):
+    ip = client_ip(request)
+    check_rate_limit(f"login:{ip}", max_requests=15, window_seconds=300)
+
     normalized_email = body.email.strip().lower()
     user = db.query(User).filter(User.email == normalized_email).first()
     if not user or not user.password_hash or not verify_password(body.password, user.password_hash):
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid email or password")
 
-    token = create_access_token(user.id)
-    return AuthResponse(access_token=token, user=UserOut.model_validate(user))
+    log_activity(db, user.id, "login", f"Signed in from {ip}")
+    _, csrf_token = _create_session_and_cookies(response, request, db, user)
+    return AuthResponse(user=UserOut.model_validate(user), csrf_token=csrf_token)
 
 
-@router.post("/quick-register", response_model=AuthResponse, status_code=status.HTTP_201_CREATED)
-def register_quick_account(body: QuickRegisterRequest, db: Session = Depends(get_db)):
-    """Create a saved cloud workspace account WITHOUT email or password."""
-    requested = body.username.strip().lower() if body.username else body.name
-    cleaned = slugify_username(requested)
-    if body.username and db.query(User).filter(User.username == cleaned).first():
-        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Username is already taken")
-
-    uname = unique_username(db, cleaned)
-    user = User(
-        name=body.name.strip(),
-        username=uname,
-        email=None,
-        password_hash=None,
-        profession=(body.profession or "Learner").strip(),
-        auth_provider="quick",
-    )
-    db.add(user)
+@router.post("/logout")
+def logout(
+    response: Response,
+    auth_ctx: tuple[User, Optional[UserSession]] = Depends(get_current_auth),
+    db: Session = Depends(get_db),
+):
+    user, session_obj = auth_ctx
+    if session_obj:
+        session_obj.revoked_at = datetime.now(timezone.utc)
+    log_activity(db, user.id, "logout", "Signed out of session")
     db.commit()
-    db.refresh(user)
-    seed_starter_projects(db, user)
-
-    token = create_access_token(user.id)
-    return AuthResponse(access_token=token, user=UserOut.model_validate(user))
+    _clear_auth_cookies(response)
+    return {"status": "logged_out"}
 
 
-@router.post("/quick-login", response_model=AuthResponse)
-def login_quick_account(body: QuickLoginRequest, db: Session = Depends(get_db)):
-    """Sign back into a quick username-only account (accounts created without email/password)."""
-    uname = slugify_username(body.username)
-    user = db.query(User).filter(User.username == uname).first()
-    if not user:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Username not found")
-    if user.auth_provider != "quick" or user.password_hash is not None:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="This account requires email/password or Google sign-in",
-        )
-    token = create_access_token(user.id)
-    return AuthResponse(access_token=token, user=UserOut.model_validate(user))
-
-
-@router.post("/upgrade", response_model=UserOut)
-def upgrade_quick_account(
-    body: UpgradeAccountRequest,
+@router.post("/resend-verification")
+def resend_verification(
+    request: Request,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    """Attach an email and password to an existing quick account."""
-    normalized_email = body.email.strip().lower()
-    existing = db.query(User).filter(User.email == normalized_email, User.id != current_user.id).first()
-    if existing:
-        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Email already in use")
+    check_rate_limit(f"verify_send:{current_user.id}", max_requests=5, window_seconds=600)
+    if not current_user.email:
+        raise HTTPException(status_code=400, detail="No email address associated with this account")
+    if current_user.email_verified:
+        return {"message": "Email is already verified."}
 
-    current_user.email = normalized_email
-    current_user.password_hash = hash_password(body.password)
-    current_user.auth_provider = "email"
+    token = _issue_auth_token(db, current_user, "verify_email", ttl_minutes=60 * 24)
+    verify_link = f"{settings.frontend_url.rstrip('/')}/?verify_token={token}"
+    sent = send_transactional_email(
+        current_user.email,
+        "Verify your Codz account email",
+        f"Click to verify your email:\n{verify_link}\n",
+    )
+    return {
+        "message": (
+            "Verification email sent."
+            if sent
+            else "SMTP is not configured on this server; verification token logged to server logs."
+        )
+    }
+
+
+@router.post("/verify-email")
+def verify_email(body: VerifyEmailRequest, request: Request, db: Session = Depends(get_db)):
+    check_rate_limit(f"verify_check:{client_ip(request)}", max_requests=20, window_seconds=300)
+    tok_hash = hash_token(body.token.strip())
+    rec = (
+        db.query(AuthToken)
+        .filter(AuthToken.token_hash == tok_hash, AuthToken.purpose == "verify_email")
+        .first()
+    )
+    now = datetime.now(timezone.utc)
+    if not rec or rec.used_at is not None or _ensure_utc(rec.expires_at) < now:
+        raise HTTPException(status_code=400, detail="Invalid or expired verification token")
+
+    user = db.query(User).filter(User.id == rec.user_id).first()
+    if not user:
+        raise HTTPException(status_code=400, detail="Invalid verification token")
+
+    rec.used_at = now
+    user.email_verified = True
+    log_activity(db, user.id, "email_verified", f"Verified email {user.email}")
     db.commit()
-    db.refresh(current_user)
-    return UserOut.model_validate(current_user)
+    return {"status": "verified", "email_verified": True}
+
+
+@router.post("/forgot-password")
+def forgot_password(body: ForgotPasswordRequest, request: Request, db: Session = Depends(get_db)):
+    check_rate_limit(f"forgot:{client_ip(request)}", max_requests=8, window_seconds=300)
+    normalized_email = body.email.strip().lower()
+    user = db.query(User).filter(User.email == normalized_email).first()
+    if user:
+        reset_tok = _issue_auth_token(db, user, "reset_password", ttl_minutes=15)
+        reset_link = f"{settings.frontend_url.rstrip('/')}/?reset_token={reset_tok}"
+        send_transactional_email(
+            normalized_email,
+            "Reset your Codz password",
+            f"Reset your password (expires in 15 minutes):\n{reset_link}\n",
+        )
+    # Generic response prevents email enumeration
+    return {"message": "If an account with that email exists, password reset instructions have been sent."}
+
+
+@router.post("/reset-password")
+def reset_password(body: ResetPasswordRequest, request: Request, db: Session = Depends(get_db)):
+    check_rate_limit(f"reset:{client_ip(request)}", max_requests=10, window_seconds=300)
+    tok_hash = hash_token(body.token.strip())
+    rec = (
+        db.query(AuthToken)
+        .filter(AuthToken.token_hash == tok_hash, AuthToken.purpose == "reset_password")
+        .first()
+    )
+    now = datetime.now(timezone.utc)
+    if not rec or rec.used_at is not None or _ensure_utc(rec.expires_at) < now:
+        raise HTTPException(status_code=400, detail="Invalid or expired password reset token")
+
+    user = db.query(User).filter(User.id == rec.user_id).first()
+    if not user:
+        raise HTTPException(status_code=400, detail="Invalid password reset token")
+
+    rec.used_at = now
+    user.password_hash = hash_password(body.new_password)
+    if user.auth_provider == "google":
+        user.auth_provider = "email"
+    # Revoke all existing sessions on password reset
+    db.query(UserSession).filter(UserSession.user_id == user.id, UserSession.revoked_at.is_(None)).update(
+        {"revoked_at": now}, synchronize_session=False
+    )
+    log_activity(db, user.id, "password_reset", "Password reset completed")
+    db.commit()
+    return {"status": "password_reset_complete"}
+
+
+@router.post("/change-password")
+def change_password(
+    body: ChangePasswordRequest,
+    auth_ctx: tuple[User, Optional[UserSession]] = Depends(get_current_auth),
+    db: Session = Depends(get_db),
+):
+    user, current_session = auth_ctx
+    if user.password_hash and not verify_password(body.current_password, user.password_hash):
+        raise HTTPException(status_code=400, detail="Current password is incorrect")
+
+    now = datetime.now(timezone.utc)
+    user.password_hash = hash_password(body.new_password)
+    # Revoke other sessions while preserving current session
+    q = db.query(UserSession).filter(UserSession.user_id == user.id, UserSession.revoked_at.is_(None))
+    if current_session:
+        q = q.filter(UserSession.id != current_session.id)
+    q.update({"revoked_at": now}, synchronize_session=False)
+    log_activity(db, user.id, "password_changed", "Updated account password")
+    db.commit()
+    return {"status": "password_updated"}
 
 
 @router.get("/me", response_model=UserOut)
@@ -243,19 +453,29 @@ def get_me(current_user: User = Depends(get_current_user)):
     return UserOut.model_validate(current_user)
 
 
-# --- Google OAuth 2.0 Flow ---
+# --- Google OAuth 2.0 Flow (Cookie-bound state + HttpOnly session cookies, no token in URL!) ---
 
 @router.get("/google/login")
-def google_login_redirect():
+def google_login_redirect(response: Response):
     if not settings.google_oauth_enabled:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="Google OAuth is not configured on this server. Set GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET in .env.",
         )
+    nonce = secrets.token_urlsafe(24)
     state = jwt.encode(
-        {"purpose": "google_oauth", "exp": datetime.now(timezone.utc) + timedelta(minutes=10)},
+        {"purpose": "google_oauth", "nonce": nonce, "exp": datetime.now(timezone.utc) + timedelta(minutes=10)},
         settings.secret_key,
         algorithm=settings.algorithm,
+    )
+    response.set_cookie(
+        key=OAUTH_STATE_COOKIE,
+        value=nonce,
+        httponly=True,
+        secure=settings.cookie_secure,
+        samesite="lax",
+        max_age=600,
+        path="/api/auth/google",
     )
     params = {
         "client_id": settings.google_client_id,
@@ -272,21 +492,31 @@ def google_login_redirect():
 
 @router.get("/google/callback")
 async def google_callback(
+    request: Request,
     code: Optional[str] = Query(default=None),
     state: Optional[str] = Query(default=None),
     error: Optional[str] = Query(default=None),
     db: Session = Depends(get_db),
 ):
     frontend_base = settings.frontend_url.rstrip("/")
-    if error or not code or not state:
-        return RedirectResponse(f"{frontend_base}/?auth_error=google_cancelled")
+    state_nonce_cookie = request.cookies.get(OAUTH_STATE_COOKIE)
+
+    def _error_redirect(reason: str) -> RedirectResponse:
+        resp = RedirectResponse(f"{frontend_base}/?auth_error={reason}")
+        resp.delete_cookie(OAUTH_STATE_COOKIE, path="/api/auth/google")
+        return resp
+
+    if error or not code or not state or not state_nonce_cookie:
+        return _error_redirect("google_cancelled")
 
     try:
         decoded = jwt.decode(state, settings.secret_key, algorithms=[settings.algorithm])
-        if decoded.get("purpose") != "google_oauth":
-            return RedirectResponse(f"{frontend_base}/?auth_error=invalid_state")
+        if decoded.get("purpose") != "google_oauth" or not secrets.compare_digest(
+            decoded.get("nonce", ""), state_nonce_cookie
+        ):
+            return _error_redirect("invalid_state")
     except jwt.PyJWTError:
-        return RedirectResponse(f"{frontend_base}/?auth_error=expired_state")
+        return _error_redirect("expired_state")
 
     async with httpx.AsyncClient(timeout=15.0) as client:
         token_resp = await client.post(
@@ -300,18 +530,19 @@ async def google_callback(
             },
         )
         if token_resp.status_code != 200:
-            return RedirectResponse(f"{frontend_base}/?auth_error=token_exchange_failed")
+            return _error_redirect("token_exchange_failed")
         access_token = token_resp.json().get("access_token")
         userinfo_resp = await client.get(
             "https://www.googleapis.com/oauth2/v3/userinfo",
             headers={"Authorization": f"Bearer {access_token}"},
         )
         if userinfo_resp.status_code != 200:
-            return RedirectResponse(f"{frontend_base}/?auth_error=userinfo_failed")
+            return _error_redirect("userinfo_failed")
         info = userinfo_resp.json()
 
     google_sub = info.get("sub")
     email = (info.get("email") or "").strip().lower() or None
+    email_verified = bool(info.get("email_verified", False))
     name = info.get("name") or (email.split("@")[0] if email else "Google User")
     avatar_url = info.get("picture")
 
@@ -320,8 +551,11 @@ async def google_callback(
         user = db.query(User).filter(User.email == email).first()
     if user:
         user.google_sub = google_sub
-        if avatar_url:
+        if email_verified:
+            user.email_verified = True
+        if avatar_url and not user.avatar_url:
             user.avatar_url = avatar_url
+        log_activity(db, user.id, "login", "Signed in via Google OAuth")
         db.commit()
     else:
         uname = unique_username(db, email.split("@")[0] if email else name)
@@ -330,6 +564,7 @@ async def google_callback(
             username=uname,
             email=email,
             password_hash=None,
+            email_verified=email_verified,
             profession="Developer",
             auth_provider="google",
             google_sub=google_sub,
@@ -340,5 +575,7 @@ async def google_callback(
         db.refresh(user)
         seed_starter_projects(db, user)
 
-    jwt_token = create_access_token(user.id)
-    return RedirectResponse(f"{frontend_base}/?token={jwt_token}")
+    redirect_resp = RedirectResponse(f"{frontend_base}/")
+    redirect_resp.delete_cookie(OAUTH_STATE_COOKIE, path="/api/auth/google")
+    _create_session_and_cookies(redirect_resp, request, db, user)
+    return redirect_resp

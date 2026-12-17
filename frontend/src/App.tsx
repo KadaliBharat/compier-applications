@@ -2,29 +2,40 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import Editor, { OnMount } from "@monaco-editor/react";
 import JSZip from "jszip";
 import {
+  Activity,
+  AlertCircle,
+  ChevronDown,
+  Cloud,
   CloudUpload,
   Code2,
   FolderKanban,
+  HardDrive,
+  LayoutDashboard,
   LogIn,
   LogOut,
   Moon,
   Play,
   Plus,
+  RefreshCw,
   Save,
+  Settings,
+  Shield,
   Square,
   Sun,
   Trash2,
   User as UserIcon,
   X,
 } from "lucide-react";
-import { api, getRunnerWsUrl, getStoredToken, setStoredToken } from "./api";
-import { AuthModal } from "./components/AuthModal";
+import { api, getRunnerWsUrl } from "./api";
+import { AuthModal, AuthMode } from "./components/AuthModal";
 import { ConsolePanel } from "./components/ConsolePanel";
 import { BulkUploadItem, FileTree } from "./components/FileTree";
+import { DashboardTab, ProfileDashboard } from "./components/ProfileDashboard";
 import { makeDefaultGuestProjects, newFileStarter } from "./starterTemplates";
 import { AuthProviders, ConsoleChunk, FileNode, Language, Project, User } from "./types";
 
 const GUEST_STORAGE_KEY = "codz_guest_projects_v1";
+const LAST_PROJECT_KEY = "codz_last_cloud_project_v1";
 
 function loadGuestProjects(): Project[] {
   try {
@@ -34,7 +45,7 @@ function loadGuestProjects(): Project[] {
       if (Array.isArray(parsed) && parsed.length > 0) return parsed;
     }
   } catch {
-    // fallback to default
+    // fallback
   }
   return makeDefaultGuestProjects();
 }
@@ -49,24 +60,46 @@ function getMonacoLanguage(path: string | null): string {
   return "plaintext";
 }
 
+interface PendingSaveEntry {
+  projectId: string;
+  nodeId: string;
+  path: string;
+  content: string;
+}
+
 export default function App() {
   const [isDark, setIsDark] = useState(true);
   const [fontSize, setFontSize] = useState(14);
   const [user, setUser] = useState<User | null>(null);
+  const [authChecked, setAuthChecked] = useState(false);
   const [providers, setProviders] = useState<AuthProviders>({
     email_password: true,
-    quick_account: true,
     guest_mode: true,
     google_oauth: false,
+    smtp_configured: false,
+    require_auth_for_execution: true,
   });
+
+  // Modals & Views
   const [authModalOpen, setAuthModalOpen] = useState(false);
+  const [authInitialMode, setAuthInitialMode] = useState<AuthMode>("login");
+  const [authResetToken, setAuthResetToken] = useState("");
+  const [viewMode, setViewMode] = useState<"ide" | "dashboard">("ide");
+  const [dashboardTab, setDashboardTab] = useState<DashboardTab>("overview");
+  const [profileMenuOpen, setProfileMenuOpen] = useState(false);
 
   const [projects, setProjects] = useState<Project[]>(() => loadGuestProjects());
   const [activeProjectId, setActiveProjectId] = useState<string>(() => loadGuestProjects()[0].id);
   const [openTabs, setOpenTabs] = useState<string[]>([]);
   const [activeFilePath, setActiveFilePath] = useState<string | null>(null);
   const [dirtyPaths, setDirtyPaths] = useState<Record<string, boolean>>({});
-  const [saveState, setSaveState] = useState<"saved" | "saving" | "unsaved">("saved");
+  const [saveState, setSaveState] = useState<"saved" | "saving" | "unsaved" | "error">("saved");
+  const [lastSavedAt, setLastSavedAt] = useState<Date | null>(null);
+
+  // Per-file pending save queue so switching files/projects NEVER drops an edit
+  const pendingSavesRef = useRef<Map<string, PendingSaveEntry>>(new Map());
+  const fileTimersRef = useRef<Map<string, number>>(new Map());
+  const notesTimerRef = useRef<number | null>(null);
 
   // New project dialog
   const [newProjModal, setNewProjModal] = useState(false);
@@ -81,29 +114,35 @@ export default function App() {
   const [stdinPreset, setStdinPreset] = useState("");
   const wsRef = useRef<WebSocket | null>(null);
 
-  // Toast message
+  // Toast
   const [toast, setToast] = useState<string | null>(null);
 
   // Panel widths
-  const [leftWidth, setLeftWidth] = useState(240);
+  const [leftWidth, setLeftWidth] = useState(248);
   const [rightWidth, setRightWidth] = useState(400);
 
   const showToast = useCallback((msg: string) => {
     setToast(msg);
-    setTimeout(() => setToast((cur) => (cur === msg ? null : cur)), 3200);
+    setTimeout(() => setToast((cur) => (cur === msg ? null : cur)), 3600);
   }, []);
 
-  // Toggle HTML dark class
   useEffect(() => {
     document.documentElement.classList.toggle("dark", isDark);
   }, [isDark]);
 
   // Persist guest projects locally whenever not logged in
   useEffect(() => {
-    if (!user) {
+    if (!user && authChecked) {
       localStorage.setItem(GUEST_STORAGE_KEY, JSON.stringify(projects));
     }
-  }, [projects, user]);
+  }, [projects, user, authChecked]);
+
+  // Persist last active cloud project ID for refresh restoration
+  useEffect(() => {
+    if (user && activeProjectId && !activeProjectId.startsWith("guest-")) {
+      localStorage.setItem(LAST_PROJECT_KEY, activeProjectId);
+    }
+  }, [user, activeProjectId]);
 
   const activeProject = useMemo(
     () => projects.find((p) => p.id === activeProjectId) || projects[0],
@@ -117,10 +156,10 @@ export default function App() {
     [activeNodes, activeFilePath]
   );
 
-  // Ensure a valid file tab is selected when switching projects
+  // Ensure a valid tab is selected when switching projects
   useEffect(() => {
-    if (!activeProject) return;
-    const files = (activeProject.nodes || []).filter((n) => !n.is_folder);
+    if (!activeProject || !activeProject.nodes) return;
+    const files = activeProject.nodes.filter((n) => !n.is_folder);
     const validTabs = openTabs.filter((t) => files.some((f) => f.path === t));
     if (validTabs.length !== openTabs.length) {
       setOpenTabs(validTabs);
@@ -135,67 +174,150 @@ export default function App() {
     }
   }, [activeProject, activeFilePath, openTabs]);
 
-  // Load user & projects on mount (including Google OAuth callback token)
-  const loadAuthenticatedWorkspace = useCallback(async () => {
+  // Flush all queued pending file saves immediately
+  const flushPendingSaves = useCallback(async () => {
+    for (const timerId of fileTimersRef.current.values()) {
+      window.clearTimeout(timerId);
+    }
+    fileTimersRef.current.clear();
+
+    const entries = Array.from(pendingSavesRef.current.entries());
+    if (entries.length === 0 || !user) return;
+
+    setSaveState("saving");
+    let anyFailed = false;
+    for (const [key, item] of entries) {
+      try {
+        await api.updateNode(item.projectId, item.nodeId, { content: item.content });
+        pendingSavesRef.current.delete(key);
+        setDirtyPaths((d) => ({ ...d, [item.path]: false }));
+      } catch {
+        anyFailed = true;
+      }
+    }
+
+    if (anyFailed) {
+      setSaveState("error");
+      showToast("Some changes could not be saved. Click Retry Save.");
+    } else {
+      setSaveState("saved");
+      setLastSavedAt(new Date());
+    }
+  }, [user, showToast]);
+
+  // Warn before closing tab if unsaved cloud changes exist
+  useEffect(() => {
+    const onBeforeUnload = (e: BeforeUnloadEvent) => {
+      if (user && pendingSavesRef.current.size > 0) {
+        e.preventDefault();
+        e.returnValue = "";
+      }
+    };
+    window.addEventListener("beforeunload", onBeforeUnload);
+    return () => window.removeEventListener("beforeunload", onBeforeUnload);
+  }, [user]);
+
+  const loadAuthenticatedWorkspace = useCallback(async (preferredProjectId?: string) => {
     const me = await api.getMe();
     setUser(me);
     const list = await api.listProjects();
     if (list.length > 0) {
-      const firstFull = await api.getProject(list[0].id);
-      setProjects(list.map((p) => (p.id === firstFull.id ? firstFull : p)));
-      setActiveProjectId(firstFull.id);
-      setOpenTabs([firstFull.entry_file]);
-      setActiveFilePath(firstFull.entry_file);
+      const remembered = preferredProjectId || localStorage.getItem(LAST_PROJECT_KEY);
+      const targetMeta = list.find((p) => p.id === remembered) || list[0];
+      const full = await api.getProject(targetMeta.id);
+      setProjects(list.map((p) => (p.id === full.id ? full : p)));
+      setActiveProjectId(full.id);
+      const firstFile =
+        (full.nodes || []).find((n) => !n.is_folder && n.path === full.entry_file)?.path ||
+        (full.nodes || []).find((n) => !n.is_folder)?.path ||
+        null;
+      setOpenTabs(firstFile ? [firstFile] : []);
+      setActiveFilePath(firstFile);
+      setDirtyPaths({});
+      setSaveState("saved");
+      setLastSavedAt(new Date());
     }
   }, []);
 
+  // Boot: check CSRF/providers, URL tokens (verify_token / reset_token), and existing HttpOnly session
   useEffect(() => {
-    api.getAuthProviders().then(setProviders).catch(() => {});
+    let mounted = true;
+    const init = async () => {
+      await api.getAuthProviders().then((p) => mounted && setProviders(p)).catch(() => {});
 
-    const params = new URLSearchParams(window.location.search);
-    const urlToken = params.get("token");
-    const authErr = params.get("auth_error");
-    if (urlToken) {
-      setStoredToken(urlToken);
-      window.history.replaceState({}, document.title, window.location.pathname);
-    } else if (authErr) {
-      showToast(`Google sign-in failed: ${authErr}`);
-      window.history.replaceState({}, document.title, window.location.pathname);
-    }
+      const params = new URLSearchParams(window.location.search);
+      const verifyTok = params.get("verify_token");
+      const resetTok = params.get("reset_token");
+      const authErr = params.get("auth_error");
 
-    if (getStoredToken()) {
-      loadAuthenticatedWorkspace().catch(() => {
-        setStoredToken(null);
-        setUser(null);
-      });
-    }
+      if (verifyTok) {
+        window.history.replaceState({}, document.title, window.location.pathname);
+        try {
+          await api.verifyEmail(verifyTok);
+          showToast("Email verified successfully!");
+        } catch (err) {
+          showToast(err instanceof Error ? err.message : "Email verification failed");
+        }
+      } else if (resetTok) {
+        window.history.replaceState({}, document.title, window.location.pathname);
+        setAuthInitialMode("reset");
+        setAuthResetToken(resetTok);
+        setAuthModalOpen(true);
+      } else if (authErr) {
+        window.history.replaceState({}, document.title, window.location.pathname);
+        showToast(`Google sign-in failed: ${authErr}`);
+      }
+
+      try {
+        await loadAuthenticatedWorkspace();
+      } catch {
+        if (mounted) setUser(null);
+      } finally {
+        if (mounted) setAuthChecked(true);
+      }
+    };
+    init();
+    return () => {
+      mounted = false;
+    };
   }, [loadAuthenticatedWorkspace, showToast]);
 
   const selectProject = async (projId: string) => {
     setProjectMenuOpen(false);
+    await flushPendingSaves();
     setActiveProjectId(projId);
     setDirtyPaths({});
+
     if (user) {
       try {
         const full = await api.getProject(projId);
         setProjects((prev) => prev.map((p) => (p.id === full.id ? full : p)));
-        setOpenTabs([full.entry_file]);
-        setActiveFilePath(full.entry_file);
+        const firstFile =
+          (full.nodes || []).find((n) => !n.is_folder && n.path === full.entry_file)?.path ||
+          (full.nodes || []).find((n) => !n.is_folder)?.path ||
+          null;
+        setOpenTabs(firstFile ? [firstFile] : []);
+        setActiveFilePath(firstFile);
+        setSaveState("saved");
       } catch (err) {
         showToast(err instanceof Error ? err.message : "Failed to load project");
       }
     } else {
       const target = projects.find((p) => p.id === projId);
       if (target) {
-        setOpenTabs([target.entry_file]);
-        setActiveFilePath(target.entry_file);
+        const firstFile =
+          (target.nodes || []).find((n) => !n.is_folder && n.path === target.entry_file)?.path ||
+          (target.nodes || []).find((n) => !n.is_folder)?.path ||
+          null;
+        setOpenTabs(firstFile ? [firstFile] : []);
+        setActiveFilePath(firstFile);
       }
     }
   };
 
   const handleLanguageSwitch = async (lang: Language) => {
     if (!activeProject || activeProject.language === lang) return;
-    // Try switching to an existing project of that language first for Programiz-like instant feel
+    await flushPendingSaves();
     const existingMatch = projects.find((p) => p.language === lang);
     if (existingMatch) {
       await selectProject(existingMatch.id);
@@ -213,82 +335,109 @@ export default function App() {
     }
   };
 
-  const handleAuthSuccess = async (token: string, authedUser: User) => {
-    setStoredToken(token);
+  const handleAuthSuccess = async (authedUser: User) => {
     setAuthModalOpen(false);
     setUser(authedUser);
+    pendingSavesRef.current.clear();
     await loadAuthenticatedWorkspace();
     showToast(`Signed in as ${authedUser.name}`);
   };
 
-  const handleLogout = () => {
-    setStoredToken(null);
+  const handleLogout = async () => {
+    setProfileMenuOpen(false);
+    await flushPendingSaves();
+    try {
+      await api.logout();
+    } catch {
+      // ignore if session already expired
+    }
     setUser(null);
+    setViewMode("ide");
     const guest = loadGuestProjects();
     setProjects(guest);
     setActiveProjectId(guest[0].id);
     setOpenTabs([guest[0].entry_file]);
     setActiveFilePath(guest[0].entry_file);
-    showToast("Switched back to Guest mode");
+    setDirtyPaths({});
+    setSaveState("saved");
+    showToast("Signed out. Cloud projects remain safely saved.");
   };
 
   const handleSaveGuestToCloud = async () => {
     if (!user) {
+      setAuthInitialMode("login");
       setAuthModalOpen(true);
       return;
     }
     const guestData = loadGuestProjects();
-    const target = guestData.find((p) => p.language === activeProject?.language) || guestData[0];
+    let importedCount = 0;
+    let lastImported: Project | null = null;
     try {
-      const imported = await api.importWorkspace({
-        name: `${target.name} (Imported)`,
-        language: target.language,
-        entry_file: target.entry_file,
-        notes: target.notes || "",
-        nodes: (target.nodes || []).map((n) => ({
-          path: n.path,
-          is_folder: n.is_folder,
-          content: n.content,
-        })),
-      });
-      setProjects((prev) => [imported, ...prev]);
-      setActiveProjectId(imported.id);
-      setOpenTabs([imported.entry_file]);
-      setActiveFilePath(imported.entry_file);
-      showToast("Guest files saved to your account!");
+      for (const target of guestData) {
+        const imported = await api.importWorkspace({
+          name: `${target.name} (Guest Import)`,
+          language: target.language,
+          entry_file: target.entry_file,
+          notes: target.notes || "",
+          nodes: (target.nodes || []).map((n) => ({
+            path: n.path,
+            is_folder: n.is_folder,
+            content: n.content,
+          })),
+        });
+        importedCount++;
+        lastImported = imported;
+        setProjects((prev) => [imported, ...prev]);
+      }
+      if (lastImported) {
+        setActiveProjectId(lastImported.id);
+        setOpenTabs([lastImported.entry_file]);
+        setActiveFilePath(lastImported.entry_file);
+      }
+      showToast(`Imported ${importedCount} guest workspace(s) into your cloud account!`);
     } catch (err) {
       showToast(err instanceof Error ? err.message : "Failed to import guest files");
     }
   };
 
-  // Update file content in memory + debounced server save
-  const saveTimerRef = useRef<number | null>(null);
-
-  const persistFileContent = useCallback(
-    async (projId: string, node: FileNode, content: string) => {
+  const persistSingleEntry = useCallback(
+    async (key: string, entry: PendingSaveEntry) => {
       if (!user) {
-        setDirtyPaths((d) => ({ ...d, [node.path]: false }));
+        pendingSavesRef.current.delete(key);
+        setDirtyPaths((d) => ({ ...d, [entry.path]: false }));
         setSaveState("saved");
         return;
       }
       setSaveState("saving");
       try {
-        await api.updateNode(projId, node.id, { content });
-        setDirtyPaths((d) => ({ ...d, [node.path]: false }));
-        setSaveState("saved");
-      } catch {
-        setSaveState("unsaved");
+        await api.updateNode(entry.projectId, entry.nodeId, { content: entry.content });
+        // Only clear if content hasn't changed again while request was in flight
+        const latest = pendingSavesRef.current.get(key);
+        if (latest && latest.content === entry.content) {
+          pendingSavesRef.current.delete(key);
+          setDirtyPaths((d) => ({ ...d, [entry.path]: false }));
+        }
+        if (pendingSavesRef.current.size === 0) {
+          setSaveState("saved");
+          setLastSavedAt(new Date());
+        }
+      } catch (err) {
+        setSaveState("error");
+        showToast(err instanceof Error ? `Save failed: ${err.message}` : "Save failed. Click Retry.");
       }
     },
-    [user]
+    [user, showToast]
   );
 
   const handleEditorChange = (value: string | undefined) => {
     if (!activeProject || !activeFileNode || value === undefined) return;
     const path = activeFileNode.path;
+    const projId = activeProject.id;
+    const nodeId = activeFileNode.id;
+
     setProjects((prev) =>
       prev.map((p) =>
-        p.id !== activeProject.id
+        p.id !== projId
           ? p
           : {
               ...p,
@@ -297,24 +446,51 @@ export default function App() {
       )
     );
     setDirtyPaths((d) => ({ ...d, [path]: true }));
-    setSaveState(user ? "unsaved" : "saved");
 
-    if (user) {
-      if (saveTimerRef.current) window.clearTimeout(saveTimerRef.current);
-      const projId = activeProject.id;
-      const nodeSnapshot = activeFileNode;
-      saveTimerRef.current = window.setTimeout(() => {
-        persistFileContent(projId, nodeSnapshot, value);
-      }, 800);
+    if (!user) {
+      setSaveState("saved");
+      setLastSavedAt(new Date());
+      return;
     }
+
+    setSaveState("unsaved");
+    const key = `${projId}::${nodeId}`;
+    const entry: PendingSaveEntry = { projectId: projId, nodeId, path, content: value };
+    pendingSavesRef.current.set(key, entry);
+
+    const existingTimer = fileTimersRef.current.get(key);
+    if (existingTimer) window.clearTimeout(existingTimer);
+
+    const timerId = window.setTimeout(() => {
+      fileTimersRef.current.delete(key);
+      const latest = pendingSavesRef.current.get(key);
+      if (latest) {
+        persistSingleEntry(key, latest);
+      }
+    }, 700);
+    fileTimersRef.current.set(key, timerId);
   };
 
-  const handleManualSave = useCallback(() => {
+  const handleManualSave = useCallback(async () => {
     if (!activeProject || !activeFileNode) return;
-    if (saveTimerRef.current) window.clearTimeout(saveTimerRef.current);
-    persistFileContent(activeProject.id, activeFileNode, activeFileNode.content);
-    showToast(`Saved ${activeFileNode.name}`);
-  }, [activeProject, activeFileNode, persistFileContent, showToast]);
+    if (!user) {
+      localStorage.setItem(GUEST_STORAGE_KEY, JSON.stringify(projects));
+      setDirtyPaths((d) => ({ ...d, [activeFileNode.path]: false }));
+      setSaveState("saved");
+      setLastSavedAt(new Date());
+      showToast(`Saved ${activeFileNode.name} locally (Guest Mode)`);
+      return;
+    }
+    const key = `${activeProject.id}::${activeFileNode.id}`;
+    pendingSavesRef.current.set(key, {
+      projectId: activeProject.id,
+      nodeId: activeFileNode.id,
+      path: activeFileNode.path,
+      content: activeFileNode.content,
+    });
+    await flushPendingSaves();
+    showToast(`Saved ${activeFileNode.name} to cloud`);
+  }, [activeProject, activeFileNode, flushPendingSaves, projects, showToast, user]);
 
   // File Tree CRUD
   const handleSelectFile = (path: string) => {
@@ -349,6 +525,7 @@ export default function App() {
         setProjects((prev) =>
           prev.map((p) => (p.id === activeProject.id ? { ...p, nodes: updatedNodes } : p))
         );
+        setLastSavedAt(new Date());
       } catch (err) {
         showToast(err instanceof Error ? err.message : "Could not create item");
       }
@@ -421,6 +598,7 @@ export default function App() {
               : p
           )
         );
+        setLastSavedAt(new Date());
       } catch (err) {
         showToast(err instanceof Error ? err.message : "Folder upload failed");
         return;
@@ -460,11 +638,10 @@ export default function App() {
           });
         }
       }
-      const merged = Array.from(byPath.values());
       setProjects((prev) =>
         prev.map((p) =>
           p.id === activeProject.id
-            ? { ...p, language: updatedLang, entry_file: updatedEntry, nodes: merged }
+            ? { ...p, language: updatedLang, entry_file: updatedEntry, nodes: Array.from(byPath.values()) }
             : p
         )
       );
@@ -478,6 +655,7 @@ export default function App() {
 
   const handleRenameNode = async (node: FileNode, newPath: string) => {
     if (!activeProject) return;
+    await flushPendingSaves();
     if (user) {
       try {
         const updatedNodes = await api.updateNode(activeProject.id, node.id, { new_path: newPath });
@@ -503,8 +681,7 @@ export default function App() {
           return { ...n, path: newPath, name: newPath.split("/").pop() || newPath };
         }
         if (node.is_folder && n.path.startsWith(oldPath + "/")) {
-          const renamed = newPath + n.path.slice(oldPath.length);
-          return { ...n, path: renamed };
+          return { ...n, path: newPath + n.path.slice(oldPath.length) };
         }
         return n;
       });
@@ -535,6 +712,13 @@ export default function App() {
 
   const handleDeleteNode = async (node: FileNode) => {
     if (!activeProject) return;
+    // Cancel any pending save for the deleted node
+    const key = `${activeProject.id}::${node.id}`;
+    const timer = fileTimersRef.current.get(key);
+    if (timer) window.clearTimeout(timer);
+    fileTimersRef.current.delete(key);
+    pendingSavesRef.current.delete(key);
+
     if (user) {
       try {
         const updatedNodes = await api.deleteNode(activeProject.id, node.id);
@@ -571,11 +755,13 @@ export default function App() {
 
   const handleNotesChange = (notes: string) => {
     if (!activeProject) return;
-    setProjects((prev) =>
-      prev.map((p) => (p.id === activeProject.id ? { ...p, notes } : p))
-    );
+    const projId = activeProject.id;
+    setProjects((prev) => prev.map((p) => (p.id === projId ? { ...p, notes } : p)));
     if (user) {
-      api.updateProject(activeProject.id, { notes }).catch(() => {});
+      if (notesTimerRef.current) window.clearTimeout(notesTimerRef.current);
+      notesTimerRef.current = window.setTimeout(() => {
+        api.updateProject(projId, { notes }).catch(() => {});
+      }, 700);
     }
   };
 
@@ -596,25 +782,22 @@ export default function App() {
     URL.revokeObjectURL(url);
   };
 
-  const handleCreateProject = async (e: React.FormEvent) => {
-    e.preventDefault();
-    const name = newProjName.trim() || `${newProjLang === "java" ? "Java" : "Python"} Project`;
-    setNewProjModal(false);
-    setNewProjName("");
-
+  const createProjectAction = async (name: string, language: Language) => {
+    await flushPendingSaves();
     if (user) {
       try {
-        const created = await api.createProject({ name, language: newProjLang });
+        const created = await api.createProject({ name, language });
         setProjects((prev) => [created, ...prev]);
         setActiveProjectId(created.id);
         setOpenTabs([created.entry_file]);
         setActiveFilePath(created.entry_file);
+        showToast(`Created project '${created.name}'`);
       } catch (err) {
         showToast(err instanceof Error ? err.message : "Failed to create project");
       }
     } else {
       const defaults = makeDefaultGuestProjects();
-      const base = defaults.find((d) => d.language === newProjLang) || defaults[0];
+      const base = defaults.find((d) => d.language === language) || defaults[0];
       const newProj: Project = {
         ...base,
         id: `guest-${Date.now()}`,
@@ -628,6 +811,14 @@ export default function App() {
     }
   };
 
+  const handleCreateProject = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const name = newProjName.trim() || `${newProjLang === "java" ? "Java" : "Python"} Project`;
+    setNewProjModal(false);
+    setNewProjName("");
+    await createProjectAction(name, newProjLang);
+  };
+
   const handleDeleteProject = async (projId: string) => {
     if (projects.length <= 1) {
       showToast("Keep at least one workspace");
@@ -639,11 +830,10 @@ export default function App() {
     const remaining = projects.filter((p) => p.id !== projId);
     setProjects(remaining);
     if (activeProjectId === projId) {
-      setActiveProjectId(remaining[0].id);
+      await selectProject(remaining[0].id);
     }
   };
 
-  // WebSocket Code Execution
   const appendChunk = useCallback((kind: ConsoleChunk["kind"], text: string) => {
     setConsoleChunks((prev) => [
       ...prev,
@@ -664,8 +854,14 @@ export default function App() {
 
   const handleRun = useCallback(() => {
     if (!activeProject || runState !== "idle") return;
-    wsRef.current?.close();
+    if (providers.require_auth_for_execution && !user) {
+      setAuthInitialMode("login");
+      setAuthModalOpen(true);
+      showToast("Sign in or create a free account to run code securely.");
+      return;
+    }
 
+    wsRef.current?.close();
     setConsoleChunks([]);
     setExitInfo(null);
     setRunState(runTarget.language === "java" ? "compiling" : "running");
@@ -710,14 +906,17 @@ export default function App() {
     };
 
     ws.onerror = () => {
-      appendChunk("stderr", "WebSocket connection error. Is the backend running?\n");
+      appendChunk("stderr", "WebSocket connection error or session unauthorized.\n");
       setRunState("idle");
     };
 
-    ws.onclose = () => {
+    ws.onclose = (ev) => {
+      if (ev.code === 1008) {
+        appendChunk("stderr", `${ev.reason || "Authentication required to run code."}\n`);
+      }
       setRunState((cur) => (cur !== "idle" ? "idle" : cur));
     };
-  }, [activeProject, appendChunk, runState, runTarget, stdinPreset]);
+  }, [activeProject, appendChunk, providers.require_auth_for_execution, runState, runTarget, showToast, stdinPreset, user]);
 
   const handleStop = () => {
     if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
@@ -738,33 +937,29 @@ export default function App() {
     }
   };
 
-  // Global keyboard shortcuts (Ctrl+S, Ctrl+Enter)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s") {
         e.preventDefault();
         handleManualSave();
-      } else if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
+      } else if ((e.ctrlKey || e.metaKey) && e.key === "Enter" && viewMode === "ide") {
         e.preventDefault();
         handleRun();
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [handleManualSave, handleRun]);
+  }, [handleManualSave, handleRun, viewMode]);
 
   const handleEditorMount: OnMount = (editor, monaco) => {
     editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.Enter, () => handleRun());
     editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyS, () => handleManualSave());
   };
 
-  // Drag resize handlers
   const startResizeLeft = (e: React.MouseEvent) => {
     const startX = e.clientX;
     const startW = leftWidth;
-    const onMove = (ev: MouseEvent) => {
-      setLeftWidth(Math.max(170, Math.min(420, startW + ev.clientX - startX)));
-    };
+    const onMove = (ev: MouseEvent) => setLeftWidth(Math.max(180, Math.min(420, startW + ev.clientX - startX)));
     const onUp = () => {
       window.removeEventListener("mousemove", onMove);
       window.removeEventListener("mouseup", onUp);
@@ -776,9 +971,7 @@ export default function App() {
   const startResizeRight = (e: React.MouseEvent) => {
     const startX = e.clientX;
     const startW = rightWidth;
-    const onMove = (ev: MouseEvent) => {
-      setRightWidth(Math.max(260, Math.min(680, startW - (ev.clientX - startX))));
-    };
+    const onMove = (ev: MouseEvent) => setRightWidth(Math.max(260, Math.min(680, startW - (ev.clientX - startX))));
     const onUp = () => {
       window.removeEventListener("mousemove", onMove);
       window.removeEventListener("mouseup", onUp);
@@ -786,6 +979,46 @@ export default function App() {
     window.addEventListener("mousemove", onMove);
     window.addEventListener("mouseup", onUp);
   };
+
+  const openDashboardTab = async (t: DashboardTab) => {
+    setProfileMenuOpen(false);
+    await flushPendingSaves();
+    setDashboardTab(t);
+    setViewMode("dashboard");
+  };
+
+  if (viewMode === "dashboard" && user) {
+    return (
+      <ProfileDashboard
+        initialTab={dashboardTab}
+        onBackToIde={() => setViewMode("ide")}
+        onOpenProject={async (projId) => {
+          setViewMode("ide");
+          await selectProject(projId);
+        }}
+        onCreateProject={createProjectAction}
+        onRenameProject={async (projId, newName) => {
+          await api.updateProject(projId, { name: newName });
+          setProjects((prev) => prev.map((p) => (p.id === projId ? { ...p, name: newName } : p)));
+        }}
+        onDeleteProject={handleDeleteProject}
+        onUserUpdated={(updated) => setUser(updated)}
+        onLogout={handleLogout}
+        onAccountDeleted={() => {
+          setUser(null);
+          setViewMode("ide");
+          const guest = loadGuestProjects();
+          setProjects(guest);
+          setActiveProjectId(guest[0].id);
+          showToast("Account deleted.");
+        }}
+      />
+    );
+  }
+
+  const lastSavedStr = lastSavedAt
+    ? lastSavedAt.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" })
+    : "";
 
   return (
     <div
@@ -799,7 +1032,7 @@ export default function App() {
           isDark ? "bg-[#0d1323] border-slate-800" : "bg-slate-50 border-slate-200"
         }`}
       >
-        {/* Left: Brand + Project Picker + Language Switcher */}
+        {/* Left: Brand + Project Selector + Language Pill */}
         <div className="flex items-center gap-2.5 min-w-0">
           <div className="flex items-center gap-2 shrink-0">
             <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-blue-600 text-white shadow shadow-blue-600/30">
@@ -821,6 +1054,7 @@ export default function App() {
             >
               <FolderKanban className="h-3.5 w-3.5 text-blue-400 shrink-0" />
               <span className="truncate">{activeProject?.name || "Workspace"}</span>
+              <ChevronDown className="h-3 w-3 text-slate-400 shrink-0" />
             </button>
 
             {projectMenuOpen && (
@@ -830,7 +1064,7 @@ export default function App() {
                 }`}
               >
                 <div className="px-2 py-1 text-[10px] font-semibold uppercase tracking-wider text-slate-400">
-                  Your Workspaces
+                  {user ? "Cloud Workspaces" : "Guest Workspaces (Local)"}
                 </div>
                 <div className="max-h-56 overflow-y-auto space-y-0.5">
                   {projects.map((p) => (
@@ -882,14 +1116,14 @@ export default function App() {
                     className="w-full flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium text-blue-400 hover:bg-blue-600/10"
                   >
                     <Plus className="h-3.5 w-3.5" />
-                    New Project / Folder Workspace
+                    New Project
                   </button>
                 </div>
               </div>
             )}
           </div>
 
-          {/* Language Switcher Pill (Programiz style) */}
+          {/* Language Switcher Pill */}
           <div
             className={`hidden md:flex items-center rounded-lg p-0.5 border ${
               isDark ? "bg-slate-900 border-slate-800" : "bg-slate-200 border-slate-300"
@@ -918,9 +1152,26 @@ export default function App() {
               Java
             </button>
           </div>
+
+          {/* Storage Location Badge */}
+          {user ? (
+            <span
+              title="All projects & files are saved to the server SQLite database"
+              className="hidden xl:inline-flex items-center gap-1 rounded-full bg-emerald-500/10 border border-emerald-500/30 px-2 py-0.5 text-[10px] font-medium text-emerald-400"
+            >
+              <Cloud className="h-3 w-3" /> Cloud Saved
+            </span>
+          ) : (
+            <span
+              title="Guest files are stored in browser localStorage only. Sign in to save permanently."
+              className="hidden xl:inline-flex items-center gap-1 rounded-full bg-amber-500/10 border border-amber-500/30 px-2 py-0.5 text-[10px] font-medium text-amber-300"
+            >
+              <HardDrive className="h-3 w-3" /> Guest · Local Only
+            </span>
+          )}
         </div>
 
-        {/* Center: Prominent Green Run Button / Red Stop Button */}
+        {/* Center: Run / Stop + Save Status */}
         <div className="flex items-center gap-2">
           {runState === "idle" ? (
             <button
@@ -943,30 +1194,44 @@ export default function App() {
             </button>
           )}
 
-          <button
-            type="button"
-            onClick={handleManualSave}
-            title="Save file (Ctrl+S)"
-            className={`hidden sm:inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs transition ${
-              isDark
-                ? "border-slate-700 bg-slate-900 hover:bg-slate-800 text-slate-300"
-                : "border-slate-300 bg-white hover:bg-slate-100 text-slate-700"
-            }`}
-          >
-            <Save className="h-3.5 w-3.5" />
-            <span>
-              {saveState === "saving"
-                ? "Saving..."
-                : saveState === "unsaved"
-                ? "Unsaved"
-                : user
-                ? "Saved"
-                : "Saved locally"}
-            </span>
-          </button>
+          {saveState === "error" ? (
+            <button
+              type="button"
+              onClick={flushPendingSaves}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-rose-500/50 bg-rose-500/10 px-2.5 py-1.5 text-xs font-medium text-rose-300 hover:bg-rose-500/20 transition"
+            >
+              <AlertCircle className="h-3.5 w-3.5" />
+              <span>Retry Save</span>
+              <RefreshCw className="h-3 w-3" />
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={handleManualSave}
+              title="Save file (Ctrl+S)"
+              className={`hidden sm:inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs transition ${
+                isDark
+                  ? "border-slate-700 bg-slate-900 hover:bg-slate-800 text-slate-300"
+                  : "border-slate-300 bg-white hover:bg-slate-100 text-slate-700"
+              }`}
+            >
+              <Save className="h-3.5 w-3.5" />
+              <span>
+                {saveState === "saving"
+                  ? "Saving..."
+                  : saveState === "unsaved"
+                  ? "Unsaved*"
+                  : user
+                  ? lastSavedStr
+                    ? `Saved ${lastSavedStr}`
+                    : "Saved"
+                  : "Saved locally"}
+              </span>
+            </button>
+          )}
         </div>
 
-        {/* Right: Font size, Theme, Auth */}
+        {/* Right: Font size, Theme, Auth / Profile Dropdown */}
         <div className="flex items-center gap-1.5">
           <div className="hidden lg:flex items-center gap-1 text-xs text-slate-400 mr-1">
             <button
@@ -1001,40 +1266,105 @@ export default function App() {
           </button>
 
           {user ? (
-            <div className="flex items-center gap-1.5">
+            <div className="relative flex items-center gap-1.5">
               <button
                 type="button"
                 onClick={handleSaveGuestToCloud}
-                title="Import local guest workspace into your cloud account"
+                title="Import local guest workspaces into your cloud account"
                 className="hidden xl:inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-900 hover:bg-slate-800 px-2.5 py-1.5 text-xs text-slate-300"
               >
                 <CloudUpload className="h-3.5 w-3.5 text-blue-400" />
                 Import Guest
               </button>
-              <div
-                title={`Signed in via ${user.auth_provider} (@${user.username})`}
-                className="flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1 text-xs"
-              >
-                <UserIcon className="h-3.5 w-3.5 text-blue-400" />
-                <span className="max-w-[100px] truncate font-medium">{user.name}</span>
-              </div>
+
               <button
                 type="button"
-                onClick={handleLogout}
-                title="Sign out"
-                className="p-1.5 rounded-lg border border-slate-700 bg-slate-900 hover:bg-slate-800 text-slate-400 hover:text-rose-400"
+                onClick={() => setProfileMenuOpen((v) => !v)}
+                className="flex items-center gap-2 rounded-lg border border-slate-700 bg-slate-900 hover:bg-slate-800 px-2.5 py-1 text-xs transition"
               >
-                <LogOut className="h-3.5 w-3.5" />
+                {user.avatar_url ? (
+                  <img src={user.avatar_url} alt={user.name} className="h-5 w-5 rounded-full object-cover" />
+                ) : (
+                  <UserIcon className="h-3.5 w-3.5 text-blue-400" />
+                )}
+                <span className="max-w-[110px] truncate font-medium">{user.name}</span>
+                <ChevronDown className="h-3 w-3 text-slate-400" />
               </button>
+
+              {profileMenuOpen && (
+                <div
+                  className={`absolute right-0 top-full mt-1.5 w-52 rounded-xl border shadow-2xl z-50 p-1.5 text-xs ${
+                    isDark ? "bg-[#111827] border-slate-700 text-slate-200" : "bg-white border-slate-200 text-slate-800"
+                  }`}
+                >
+                  <div className="px-2.5 py-1.5 border-b border-slate-800 mb-1">
+                    <div className="font-semibold truncate">{user.name}</div>
+                    <div className="text-[11px] text-slate-400 truncate">@{user.username}</div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => openDashboardTab("overview")}
+                    className="w-full flex items-center gap-2 rounded-lg px-2.5 py-1.5 hover:bg-blue-600/20"
+                  >
+                    <UserIcon className="h-3.5 w-3.5 text-blue-400" /> My Profile
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => openDashboardTab("overview")}
+                    className="w-full flex items-center gap-2 rounded-lg px-2.5 py-1.5 hover:bg-blue-600/20"
+                  >
+                    <LayoutDashboard className="h-3.5 w-3.5 text-sky-400" /> Dashboard
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => openDashboardTab("projects")}
+                    className="w-full flex items-center gap-2 rounded-lg px-2.5 py-1.5 hover:bg-blue-600/20"
+                  >
+                    <FolderKanban className="h-3.5 w-3.5 text-emerald-400" /> My Projects
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => openDashboardTab("activity")}
+                    className="w-full flex items-center gap-2 rounded-lg px-2.5 py-1.5 hover:bg-blue-600/20"
+                  >
+                    <Activity className="h-3.5 w-3.5 text-amber-400" /> Recent Activity
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => openDashboardTab("settings")}
+                    className="w-full flex items-center gap-2 rounded-lg px-2.5 py-1.5 hover:bg-blue-600/20"
+                  >
+                    <Settings className="h-3.5 w-3.5 text-slate-400" /> Account Settings
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => openDashboardTab("security")}
+                    className="w-full flex items-center gap-2 rounded-lg px-2.5 py-1.5 hover:bg-blue-600/20"
+                  >
+                    <Shield className="h-3.5 w-3.5 text-purple-400" /> Security
+                  </button>
+                  <div className="my-1 border-t border-slate-800" />
+                  <button
+                    type="button"
+                    onClick={handleLogout}
+                    className="w-full flex items-center gap-2 rounded-lg px-2.5 py-1.5 hover:bg-rose-500/20 text-rose-400"
+                  >
+                    <LogOut className="h-3.5 w-3.5" /> Logout
+                  </button>
+                </div>
+              )}
             </div>
           ) : (
             <button
               type="button"
-              onClick={() => setAuthModalOpen(true)}
+              onClick={() => {
+                setAuthInitialMode("login");
+                setAuthModalOpen(true);
+              }}
               className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 px-3 py-1.5 text-xs font-semibold text-white shadow transition"
             >
               <LogIn className="h-3.5 w-3.5" />
-              <span>Sign In / Save</span>
+              <span>Sign In / Register</span>
             </button>
           )}
         </div>
@@ -1042,7 +1372,6 @@ export default function App() {
 
       {/* Main 3-Pane IDE Body */}
       <div className="flex flex-1 min-h-0 overflow-hidden">
-        {/* Left File & Folder Explorer */}
         <div style={{ width: leftWidth }} className="shrink-0 h-full">
           <FileTree
             nodes={activeNodes}
@@ -1059,15 +1388,12 @@ export default function App() {
           />
         </div>
 
-        {/* Left Splitter */}
         <div
           onMouseDown={startResizeLeft}
           className="w-1 cursor-col-resize bg-transparent hover:bg-blue-500/50 transition shrink-0"
         />
 
-        {/* Center Editor */}
         <div className="flex-1 flex flex-col min-w-0 h-full">
-          {/* File Tabs */}
           <div
             className={`flex items-center overflow-x-auto border-b shrink-0 ${
               isDark ? "bg-[#0d1323] border-slate-800" : "bg-slate-100 border-slate-200"
@@ -1109,7 +1435,6 @@ export default function App() {
             </div>
           </div>
 
-          {/* Monaco Code Editor */}
           <div className="flex-1 min-h-0">
             {activeFileNode ? (
               <Editor
@@ -1125,7 +1450,7 @@ export default function App() {
                   fontFamily: "'JetBrains Mono', 'Fira Code', monospace",
                   minimap: { enabled: false },
                   automaticLayout: true,
-                  tabSize: activeProject?.language === "python" ? 4 : 4,
+                  tabSize: 4,
                   scrollBeyondLastLine: false,
                   padding: { top: 12 },
                   smoothScrolling: true,
@@ -1139,13 +1464,11 @@ export default function App() {
           </div>
         </div>
 
-        {/* Right Splitter */}
         <div
           onMouseDown={startResizeRight}
           className="w-1 cursor-col-resize bg-transparent hover:bg-blue-500/50 transition shrink-0"
         />
 
-        {/* Right Console / Stdin / Notes Panel */}
         <div style={{ width: rightWidth }} className="shrink-0 h-full">
           <ConsolePanel
             chunks={consoleChunks}
@@ -1169,6 +1492,8 @@ export default function App() {
       {/* Auth Modal */}
       <AuthModal
         isOpen={authModalOpen}
+        initialMode={authInitialMode}
+        initialResetToken={authResetToken}
         providers={providers}
         onClose={() => setAuthModalOpen(false)}
         onAuthSuccess={handleAuthSuccess}

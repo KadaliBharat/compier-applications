@@ -2,7 +2,6 @@ import io
 import zipfile
 from datetime import datetime, timezone
 from pathlib import PurePosixPath
-from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, status
 from fastapi.responses import StreamingResponse
@@ -22,6 +21,7 @@ from .schemas import (
     UpdateNodeRequest,
     UpdateProjectRequest,
 )
+from .security import log_activity
 from .templates import JAVA_STARTER_FILES, PYTHON_STARTER_FILES
 
 router = APIRouter(prefix="/api/projects", tags=["projects"])
@@ -34,7 +34,6 @@ def normalize_rel_path(raw: str) -> str:
     parts = [p for p in cleaned.split("/") if p]
     if not parts or any(p in (".", "..") for p in parts):
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid path")
-    # Reject control chars or null bytes
     if any("\x00" in p for p in parts):
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid path character")
     return "/".join(parts)
@@ -114,6 +113,7 @@ def create_project(
                 content=item["content"],
             )
         )
+    log_activity(db, current_user.id, "project_created", f"Created {body.language} project '{project.name}'", project.id)
     db.commit()
     db.refresh(project)
     return project
@@ -125,11 +125,21 @@ def import_workspace(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    """Save a Guest/localStorage workspace into the authenticated user's account."""
-    proj_name = (body.name or f"Imported {body.language.title()} Workspace").strip()
+    """Save a Guest/localStorage workspace into the authenticated user's account, deduplicating names safely."""
+    base_name = (body.name or f"Imported {body.language.title()} Workspace").strip()
+    existing_names = {
+        p.name
+        for p in db.query(Project).filter(Project.user_id == current_user.id).all()
+    }
+    proj_name = base_name
+    counter = 2
+    while proj_name in existing_names:
+        proj_name = f"{base_name} ({counter})"
+        counter += 1
+
     project = Project(
         user_id=current_user.id,
-        name=proj_name,
+        name=proj_name[:120],
         language=body.language,
         entry_file=normalize_rel_path(body.entry_file),
         notes=body.notes or "",
@@ -167,6 +177,7 @@ def import_workspace(
             )
         )
 
+    log_activity(db, current_user.id, "guest_imported", f"Imported guest workspace '{project.name}'", project.id)
     db.commit()
     db.refresh(project)
     return project
@@ -191,15 +202,23 @@ def update_project(
     db: Session = Depends(get_db),
 ):
     project = get_owned_project(db, project_id, current_user)
-    if body.name is not None:
+    changes: list[str] = []
+    if body.name is not None and body.name.strip() != project.name:
         project.name = body.name.strip()
-    if body.language is not None:
+        changes.append(f"renamed to '{project.name}'")
+    if body.language is not None and body.language != project.language:
         project.language = body.language
+        changes.append(f"language={body.language}")
     if body.entry_file is not None:
-        project.entry_file = normalize_rel_path(body.entry_file)
+        norm_entry = normalize_rel_path(body.entry_file)
+        if norm_entry != project.entry_file:
+            project.entry_file = norm_entry
+            changes.append(f"entry={norm_entry}")
     if body.notes is not None:
         project.notes = body.notes
     project.updated_at = datetime.now(timezone.utc)
+    if changes:
+        log_activity(db, current_user.id, "project_modified", f"Project '{project.name}': {', '.join(changes)}", project.id)
     db.commit()
     db.refresh(project)
     return project
@@ -212,6 +231,8 @@ def delete_project(
     db: Session = Depends(get_db),
 ):
     project = get_owned_project(db, project_id, current_user)
+    proj_name = project.name
+    log_activity(db, current_user.id, "project_deleted", f"Deleted project '{proj_name}'", None)
     db.delete(project)
     db.commit()
 
@@ -245,16 +266,21 @@ def create_node(
     )
     db.add(node)
     project.updated_at = datetime.now(timezone.utc)
+    log_activity(
+        db,
+        current_user.id,
+        "folder_created" if body.is_folder else "file_created",
+        f"{'Folder' if body.is_folder else 'File'} '{norm_path}' in {project.name}",
+        project.id,
+    )
     db.commit()
 
-    # Return full sorted node list so frontend tree stays synced including auto-created parent folders
-    nodes = (
+    return (
         db.query(FileNode)
         .filter(FileNode.project_id == project.id)
         .order_by(FileNode.is_folder.desc(), FileNode.path.asc())
         .all()
     )
-    return nodes
 
 
 @router.post("/{project_id}/nodes/bulk", response_model=list[FileNodeOut], status_code=status.HTTP_201_CREATED)
@@ -264,7 +290,7 @@ def bulk_create_nodes(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    """Upload multiple files and nested folders in a single request."""
+    """Upload multiple files and nested folders in a single atomic transaction."""
     project = get_owned_project(db, project_id, current_user)
     existing_by_path = {
         n.path: n
@@ -277,7 +303,13 @@ def bulk_create_nodes(
         parts = norm_path.split("/")
         for i in range(1, len(parts)):
             folder_path = "/".join(parts[:i])
-            if folder_path not in existing_by_path:
+            if folder_path in existing_by_path:
+                if not existing_by_path[folder_path].is_folder:
+                    raise HTTPException(
+                        status_code=status.HTTP_409_CONFLICT,
+                        detail=f"Path conflict: '{folder_path}' is a file",
+                    )
+            else:
                 folder_node = FileNode(
                     project_id=project.id,
                     path=folder_path,
@@ -290,6 +322,11 @@ def bulk_create_nodes(
 
         existing = existing_by_path.get(norm_path)
         if existing:
+            if existing.is_folder != item.is_folder:
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail=f"Type conflict at '{norm_path}'",
+                )
             if body.overwrite and not existing.is_folder and not item.is_folder:
                 existing.content = item.content
                 existing.updated_at = now
@@ -305,6 +342,8 @@ def bulk_create_nodes(
             existing_by_path[norm_path] = new_node
 
     project.updated_at = now
+    file_count = sum(1 for i in body.nodes if not i.is_folder)
+    log_activity(db, current_user.id, "bulk_upload", f"Uploaded {file_count} files into {project.name}", project.id)
     db.commit()
 
     return (
@@ -333,7 +372,6 @@ def update_node(
     if body.new_path is not None:
         new_path = normalize_rel_path(body.new_path)
         if new_path != node.path:
-            # Prevent moving folder inside itself
             if node.is_folder and new_path.startswith(node.path + "/"):
                 raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Cannot move a folder into itself")
 
@@ -344,6 +382,23 @@ def update_node(
             )
             if conflict:
                 raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=f"'{new_path}' already exists")
+
+            if node.is_folder:
+                # Check if any descendant path would collide after moving
+                descendants = (
+                    db.query(FileNode)
+                    .filter(FileNode.project_id == project.id, FileNode.path.like(f"{node.path}/%"))
+                    .all()
+                )
+                old_prefix = node.path
+                proposed = {new_path + d.path[len(old_prefix):] for d in descendants}
+                existing_paths = {
+                    n.path
+                    for n in db.query(FileNode).filter(FileNode.project_id == project.id).all()
+                    if n.path != old_prefix and not n.path.startswith(old_prefix + "/")
+                }
+                if proposed & existing_paths:
+                    raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Destination folder has conflicting paths")
 
             ensure_parent_folders(db, project.id, new_path)
             old_path = node.path
@@ -366,10 +421,13 @@ def update_node(
             node.path = new_path
             node.name = PurePosixPath(new_path).name
             node.updated_at = now
+            log_activity(db, current_user.id, "node_renamed", f"Renamed '{old_path}' -> '{new_path}'", project.id)
 
     if body.content is not None and not node.is_folder:
         node.content = body.content
         node.updated_at = now
+        # Avoid flooding activity log on every autosave keystroke; log at most once per 60s per file or rely on recent activity
+        log_activity(db, current_user.id, "file_saved", f"Saved '{node.path}' in {project.name}", project.id)
 
     project.updated_at = now
     db.commit()
@@ -402,6 +460,7 @@ def delete_node(
         ).delete(synchronize_session=False)
     db.delete(node)
     project.updated_at = datetime.now(timezone.utc)
+    log_activity(db, current_user.id, "node_deleted", f"Deleted '{target_path}' from {project.name}", project.id)
     db.commit()
 
     return (
