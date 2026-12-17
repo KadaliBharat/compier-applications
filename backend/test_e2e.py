@@ -27,6 +27,7 @@ from fastapi.testclient import TestClient  # noqa: E402
 from sqlalchemy import create_engine, text  # noqa: E402
 
 from app import auth as auth_mod, runner, security as sec_mod  # noqa: E402
+import sys  # noqa: E402
 from app.config import Settings  # noqa: E402
 from app.database import SessionLocal, run_safe_migrations  # noqa: E402
 from app.main import app  # noqa: E402
@@ -215,11 +216,88 @@ def test_storage_adapters_and_s3_client():
     print("[PASS] Storage adapters (Local FS + mocked boto3 S3 SSE, head, prefix delete, fail-closed config)")
 
 
+def test_python_bwrap_toolchain_resolution():
+    # 1. Live venv check: must never pick backend .venv python
+    py_exe, _, _ = runner._resolve_toolchain()
+    assert py_exe and os.path.isfile(py_exe) and os.access(py_exe, os.X_OK)
+    if sys.prefix != getattr(sys, "base_prefix", sys.prefix):
+        assert not os.path.abspath(py_exe).startswith(os.path.abspath(sys.prefix)), (
+            f"Resolved Python inside active venv: {py_exe}"
+        )
+
+    # 2. Simulated Ubuntu 26.04 /opt/codz-compiler/backend/.venv + /usr/bin/python3.14
+    venv_py = "/opt/codz-compiler/backend/.venv/bin/python3"
+    sys_py314 = "/usr/bin/python3.14"
+    sys_py3 = "/usr/bin/python3"
+
+    orig_is_posix = runner.os.name
+    try:
+        with (
+            patch.object(runner.os, "name", "posix"),
+            patch.object(runner.sys, "prefix", "/opt/codz-compiler/backend/.venv"),
+            patch.object(runner.sys, "base_prefix", "/usr", create=True),
+            patch.object(runner.sys, "executable", venv_py),
+            patch.object(runner.sys, "_base_executable", sys_py314, create=True),
+            patch("app.runner.os.path.isfile", side_effect=lambda p: p in (venv_py, sys_py314, sys_py3)),
+            patch("app.runner.os.access", side_effect=lambda p, mode: p in (venv_py, sys_py314, sys_py3)),
+            patch("app.runner.os.path.realpath", side_effect=lambda p: sys_py314 if p in (venv_py, sys_py3, sys_py314) else p),
+            patch("app.runner.shutil.which", side_effect=lambda cmd, path=None: (
+                sys_py3 if (cmd == "python3" and path == runner._SYSTEM_EXEC_PATH)
+                else (venv_py if cmd == "python3" else (f"/usr/bin/{cmd}" if cmd in ("javac", "java") else None))
+            )),
+        ):
+            resolved_py, resolved_javac, resolved_java = runner._resolve_toolchain()
+            assert resolved_py == sys_py314, f"Expected sys._base_executable {sys_py314}, got {resolved_py}"
+            assert resolved_javac == "/usr/bin/javac" and resolved_java == "/usr/bin/java"
+            assert "/.venv/" not in resolved_py and not resolved_py.startswith("/opt/codz-compiler")
+
+            # Fallback when sys._base_executable points to venv: must use system PATH (/usr/local/bin:/usr/bin:/bin), never sys.executable
+            with patch.object(runner.sys, "_base_executable", venv_py, create=True):
+                fallback_py, _, _ = runner._resolve_toolchain()
+                assert fallback_py == sys_py3, f"Expected system fallback {sys_py3}, got {fallback_py}"
+
+            # Verify strict Bubblewrap wrapper mounts /usr (not /opt/codz-compiler) and preserves prlimit + codzrunner
+            mock_caps = {
+                "os": "posix",
+                "bwrap_installed": True,
+                "bwrap_path": "/usr/bin/bwrap",
+                "prlimit_installed": True,
+                "runner_user": "codzrunner",
+                "runner_user_exists": True,
+                "runner_uid": 998,
+                "runner_gid": 998,
+                "shared_group_active": True,
+                "sudo_bwrap_ready": True,
+                "strict_sandbox": True,
+            }
+            orig_strict = runner.settings.strict_sandbox
+            runner.settings.strict_sandbox = True
+            try:
+                cmd, _, _ = runner._wrap_command_in_sandbox(
+                    [resolved_py, "-u", "main.py"],
+                    Path("/tmp/codz_ws_test"),
+                    12,
+                    apply_as_limit=True,
+                    caps=mock_caps,
+                )
+                joined = " ".join(cmd)
+                assert cmd[:4] == ["sudo", "-n", "-u", "codzrunner"]
+                assert "/usr/bin/bwrap" in cmd and "--unshare-all" in cmd
+                assert "/usr" in cmd and "/opt/codz-compiler" not in joined and ".venv" not in joined
+                assert "prlimit" in joined and resolved_py in joined
+            finally:
+                runner.settings.strict_sandbox = orig_strict
+    finally:
+        assert runner.os.name == orig_is_posix
+    print("[PASS] Python Bubblewrap toolchain resolution (venv exclusion, _base_executable, system PATH fallback, strict sandbox mounts)")
+
+
 def run_all_tests():
     reset_rate_limits()
     reset_storage_backend_cache()
     test_safe_migration_preserves_existing_data()
     test_storage_adapters_and_s3_client()
+    test_python_bwrap_toolchain_resolution()
 
     with TestClient(app) as client_a, TestClient(app) as client_b, TestClient(app) as anon:
         # 1. Health & Runtime info
@@ -569,13 +647,17 @@ def run_all_tests():
         code, py_out = ws_run_code(client_a, "python", "main.py", py_files, ("What is your name?", "Alice\n"))
         assert code == 0 and "Hello, Alice!" in py_out and "[0, 1, 1, 2, 3, 5, 8, 13]" in py_out
 
-        # Python Hello World via REST
+        # Python Hello World + stdlib imports via REST
         r_py_rest = client_a.post(
             "/api/run",
             headers=csrf_headers(client_a),
-            json={"language": "python", "entry_file": "hello.py", "files": [{"path": "hello.py", "content": "print('Py Hello World')"}]},
+            json={
+                "language": "python",
+                "entry_file": "hello.py",
+                "files": [{"path": "hello.py", "content": "import json, math, os\nprint(json.dumps({'ok': True, 'root': int(math.sqrt(81))}))"}],
+            },
         )
-        assert r_py_rest.status_code == 200 and r_py_rest.json()["stdout"].strip() == "Py Hello World"
+        assert r_py_rest.status_code == 200 and '"root": 9' in r_py_rest.json()["stdout"]
 
         # 7b. Single-file Java Hello World (Program17.java inside nested folder alongside Main.java)
         prog17_files = [

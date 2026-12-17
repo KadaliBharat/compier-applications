@@ -374,10 +374,70 @@ def _select_java_compile_targets(workdir: Path, entry_file: str, all_java: list[
     return all_java, None
 
 
-def _resolve_toolchain() -> tuple[str, Optional[str], Optional[str]]:
-    py_exe = shutil.which("python3") or sys.executable or shutil.which("python")
-    javac_exe = shutil.which("javac")
-    java_exe = shutil.which("java")
+_SYSTEM_EXEC_PATH = "/usr/local/bin:/usr/bin:/bin"
+_BWRAP_SYSTEM_PREFIXES = ("/usr/", "/bin/", "/lib/", "/lib64/", "/etc/alternatives/")
+
+
+def _is_venv_python_path(exe_path: str) -> bool:
+    """Return True if exe_path resides inside a Python virtual environment."""
+    parent_dir = os.path.dirname(exe_path)
+    venv_root = os.path.dirname(parent_dir)
+    if os.path.isfile(os.path.join(venv_root, "pyvenv.cfg")) or os.path.isfile(
+        os.path.join(parent_dir, "pyvenv.cfg")
+    ):
+        return True
+    if sys.prefix != getattr(sys, "base_prefix", sys.prefix):
+        norm_p = (exe_path if os.name == "posix" else os.path.abspath(exe_path)).replace("\\", "/")
+        norm_prefix = (sys.prefix if os.name == "posix" else os.path.abspath(sys.prefix)).replace("\\", "/").rstrip("/")
+        if norm_p == norm_prefix or norm_p.startswith(norm_prefix + "/"):
+            return True
+    return False
+
+
+def _is_bwrap_accessible_python(exe_path: Optional[str]) -> bool:
+    """Verify interpreter exists, is executable, is outside venvs, and is mounted in bwrap."""
+    if not exe_path:
+        return False
+    if not os.path.isfile(exe_path) or not os.access(exe_path, os.X_OK):
+        return False
+    if _is_venv_python_path(exe_path):
+        return False
+    if os.name == "posix":
+        posix_norm = exe_path.replace("\\", "/")
+        real_norm = os.path.realpath(exe_path).replace("\\", "/")
+        if not posix_norm.startswith(_BWRAP_SYSTEM_PREFIXES):
+            return False
+        if not real_norm.startswith(_BWRAP_SYSTEM_PREFIXES):
+            return False
+    return True
+
+
+def _resolve_python_executable() -> Optional[str]:
+    """Resolve system Python executable visible inside Bubblewrap (never the backend .venv python)."""
+    candidates: list[Optional[str]] = [
+        getattr(sys, "_base_executable", None),
+        shutil.which("python3", path=_SYSTEM_EXEC_PATH),
+        shutil.which("python", path=_SYSTEM_EXEC_PATH),
+    ]
+    if sys.prefix == getattr(sys, "base_prefix", sys.prefix):
+        candidates.append(sys.executable)
+    if os.name != "posix":
+        candidates.extend([shutil.which("python3"), shutil.which("python")])
+
+    seen: set[str] = set()
+    for candidate in candidates:
+        if not candidate or candidate in seen:
+            continue
+        seen.add(candidate)
+        if _is_bwrap_accessible_python(candidate):
+            return candidate
+    return None
+
+
+def _resolve_toolchain() -> tuple[Optional[str], Optional[str], Optional[str]]:
+    py_exe = _resolve_python_executable()
+    javac_exe = shutil.which("javac", path=_SYSTEM_EXEC_PATH) or shutil.which("javac")
+    java_exe = shutil.which("java", path=_SYSTEM_EXEC_PATH) or shutil.which("java")
     return py_exe, javac_exe, java_exe
 
 
@@ -568,6 +628,11 @@ async def run_sync(
                 inner_cmd = [java_exe, f"-Xmx{settings.max_memory_mb}m", "-cp", "_out", main_cls]
                 apply_as = False
             else:
+                if not py_exe:
+                    raise HTTPException(
+                        status_code=503,
+                        detail="System Python 3 interpreter is not available for sandbox execution",
+                    )
                 entry_rel = body.entry_file.replace("\\", "/").strip().strip("/")
                 if not (workdir / entry_rel).exists():
                     py_files = sorted(workdir.rglob("*.py"))
