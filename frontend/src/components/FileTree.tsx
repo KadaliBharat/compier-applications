@@ -1,0 +1,430 @@
+import React, { useMemo, useRef, useState } from "react";
+import {
+  ChevronDown,
+  ChevronRight,
+  Download,
+  FileCode2,
+  FilePlus,
+  FileText,
+  Folder,
+  FolderOpen,
+  FolderPlus,
+  Pencil,
+  PlayCircle,
+  Trash2,
+  Upload,
+} from "lucide-react";
+import { FileNode } from "../types";
+
+interface TreeItem {
+  node: FileNode;
+  children: TreeItem[];
+}
+
+interface FileTreeProps {
+  nodes: FileNode[];
+  activePath: string | null;
+  entryFile: string;
+  onSelectFile: (path: string) => void;
+  onCreateNode: (path: string, isFolder: boolean, content?: string) => Promise<void>;
+  onRenameNode: (node: FileNode, newPath: string) => Promise<void>;
+  onDeleteNode: (node: FileNode) => Promise<void>;
+  onSetEntryFile: (path: string) => void;
+  onDownloadZip: () => void;
+  isDark: boolean;
+}
+
+function buildTree(nodes: FileNode[]): TreeItem[] {
+  const byPath = new Map<string, TreeItem>();
+  const sorted = [...nodes].sort((a, b) => {
+    if (a.is_folder !== b.is_folder) return a.is_folder ? -1 : 1;
+    return a.path.localeCompare(b.path);
+  });
+
+  for (const node of sorted) {
+    byPath.set(node.path, { node, children: [] });
+  }
+
+  const roots: TreeItem[] = [];
+  for (const item of byPath.values()) {
+    const idx = item.node.path.lastIndexOf("/");
+    if (idx === -1) {
+      roots.push(item);
+    } else {
+      const parentPath = item.node.path.slice(0, idx);
+      const parent = byPath.get(parentPath);
+      if (parent) {
+        parent.children.push(item);
+      } else {
+        roots.push(item);
+      }
+    }
+  }
+
+  const sortRec = (list: TreeItem[]) => {
+    list.sort((a, b) => {
+      if (a.node.is_folder !== b.node.is_folder) return a.node.is_folder ? -1 : 1;
+      return a.node.name.localeCompare(b.node.name);
+    });
+    list.forEach((c) => sortRec(c.children));
+  };
+  sortRec(roots);
+  return roots;
+}
+
+function getFileBadge(name: string) {
+  if (name.endsWith(".java")) {
+    return <span className="text-[10px] font-bold text-orange-400 w-4 text-center">J</span>;
+  }
+  if (name.endsWith(".py")) {
+    return <span className="text-[10px] font-bold text-sky-400 w-4 text-center">Py</span>;
+  }
+  if (name.endsWith(".json") || name.endsWith(".xml")) {
+    return <FileCode2 className="h-3.5 w-3.5 text-amber-400 shrink-0" />;
+  }
+  return <FileText className="h-3.5 w-3.5 text-slate-400 shrink-0" />;
+}
+
+export const FileTree: React.FC<FileTreeProps> = ({
+  nodes,
+  activePath,
+  entryFile,
+  onSelectFile,
+  onCreateNode,
+  onRenameNode,
+  onDeleteNode,
+  onSetEntryFile,
+  onDownloadZip,
+  isDark,
+}) => {
+  const [expanded, setExpanded] = useState<Record<string, boolean>>({ src: true, utils: true });
+  const [creating, setCreating] = useState<{ parentPath: string; isFolder: boolean } | null>(null);
+  const [createValue, setCreateValue] = useState("");
+  const [renamingId, setRenamingId] = useState<string | null>(null);
+  const [renameValue, setRenameValue] = useState("");
+  const uploadInputRef = useRef<HTMLInputElement | null>(null);
+
+  const tree = useMemo(() => buildTree(nodes), [nodes]);
+
+  const toggleFolder = (path: string) => {
+    setExpanded((prev) => ({ ...prev, [path]: !(prev[path] ?? true) }));
+  };
+
+  const startCreate = (parentPath: string, isFolder: boolean) => {
+    if (parentPath) {
+      setExpanded((prev) => ({ ...prev, [parentPath]: true }));
+    }
+    setCreating({ parentPath, isFolder });
+    setCreateValue("");
+  };
+
+  const submitCreate = async () => {
+    if (!creating) return;
+    const raw = createValue.trim().replace(/^\/+|\/+$/g, "");
+    setCreating(null);
+    if (!raw) return;
+    const fullPath = creating.parentPath ? `${creating.parentPath}/${raw}` : raw;
+    await onCreateNode(fullPath, creating.isFolder);
+    if (!creating.isFolder) {
+      onSelectFile(fullPath);
+    }
+  };
+
+  const startRename = (node: FileNode) => {
+    setRenamingId(node.id);
+    setRenameValue(node.name);
+  };
+
+  const submitRename = async (node: FileNode) => {
+    const newName = renameValue.trim().replace(/\//g, "");
+    setRenamingId(null);
+    if (!newName || newName === node.name) return;
+    const idx = node.path.lastIndexOf("/");
+    const newPath = idx === -1 ? newName : `${node.path.slice(0, idx)}/${newName}`;
+    await onRenameNode(node, newPath);
+  };
+
+  const handleUploadFiles = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const files = e.target.files;
+    if (!files) return;
+    for (const file of Array.from(files)) {
+      const content = await file.text();
+      await onCreateNode(file.name, false, content);
+      onSelectFile(file.name);
+    }
+    e.target.value = "";
+  };
+
+  const renderInlineCreate = (parentPath: string, depth: number) => {
+    if (!creating || creating.parentPath !== parentPath) return null;
+    return (
+      <div
+        style={{ paddingLeft: `${depth * 14 + 10}px` }}
+        className="flex items-center gap-1.5 py-1 pr-2"
+      >
+        {creating.isFolder ? (
+          <Folder className="h-3.5 w-3.5 text-blue-400 shrink-0" />
+        ) : (
+          <FileCode2 className="h-3.5 w-3.5 text-emerald-400 shrink-0" />
+        )}
+        <input
+          autoFocus
+          value={createValue}
+          onChange={(e) => setCreateValue(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === "Enter") submitCreate();
+            if (e.key === "Escape") setCreating(null);
+          }}
+          onBlur={submitCreate}
+          placeholder={creating.isFolder ? "folder_name" : "FileName.java / app.py"}
+          className={`w-full rounded px-1.5 py-0.5 text-xs border focus:outline-none ${
+            isDark
+              ? "bg-slate-900 border-blue-500 text-white"
+              : "bg-white border-blue-500 text-slate-900"
+          }`}
+        />
+      </div>
+    );
+  };
+
+  const renderItems = (items: TreeItem[], depth: number) => {
+    return items.map(({ node, children }) => {
+      const isOpen = expanded[node.path] ?? true;
+      const isActive = !node.is_folder && activePath === node.path;
+      const isEntry = !node.is_folder && entryFile === node.path;
+      const isRunnable = node.path.endsWith(".py") || node.path.endsWith(".java");
+
+      return (
+        <div key={node.id}>
+          <div
+            style={{ paddingLeft: `${depth * 14 + 8}px` }}
+            onClick={() => {
+              if (renamingId === node.id) return;
+              if (node.is_folder) toggleFolder(node.path);
+              else onSelectFile(node.path);
+            }}
+            className={`group flex items-center justify-between pr-2 py-1.5 text-xs cursor-pointer rounded-md mx-1 transition ${
+              isActive
+                ? isDark
+                  ? "bg-blue-600/25 text-blue-300 font-medium"
+                  : "bg-blue-100 text-blue-800 font-medium"
+                : isDark
+                ? "text-slate-300 hover:bg-slate-800/70"
+                : "text-slate-700 hover:bg-slate-200/70"
+            }`}
+          >
+            <div className="flex items-center gap-1.5 min-w-0 flex-1">
+              {node.is_folder ? (
+                <>
+                  {isOpen ? (
+                    <ChevronDown className="h-3.5 w-3.5 text-slate-500 shrink-0" />
+                  ) : (
+                    <ChevronRight className="h-3.5 w-3.5 text-slate-500 shrink-0" />
+                  )}
+                  {isOpen ? (
+                    <FolderOpen className="h-3.5 w-3.5 text-amber-400 shrink-0" />
+                  ) : (
+                    <Folder className="h-3.5 w-3.5 text-amber-400 shrink-0" />
+                  )}
+                </>
+              ) : (
+                <>
+                  <span className="w-3.5 shrink-0" />
+                  {getFileBadge(node.name)}
+                </>
+              )}
+
+              {renamingId === node.id ? (
+                <input
+                  autoFocus
+                  value={renameValue}
+                  onClick={(e) => e.stopPropagation()}
+                  onChange={(e) => setRenameValue(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") submitRename(node);
+                    if (e.key === "Escape") setRenamingId(null);
+                  }}
+                  onBlur={() => submitRename(node)}
+                  className={`w-full rounded px-1 py-0.5 text-xs border focus:outline-none ${
+                    isDark
+                      ? "bg-slate-900 border-blue-500 text-white"
+                      : "bg-white border-blue-500 text-slate-900"
+                  }`}
+                />
+              ) : (
+                <span className="truncate">{node.name}</span>
+              )}
+
+              {isEntry && (
+                <span
+                  title="Entry file run by the Run button"
+                  className="ml-1 rounded bg-emerald-500/20 px-1 py-0.2 text-[9px] font-semibold uppercase text-emerald-400 shrink-0"
+                >
+                  main
+                </span>
+              )}
+            </div>
+
+            {renamingId !== node.id && (
+              <div
+                onClick={(e) => e.stopPropagation()}
+                className="hidden group-hover:flex items-center gap-0.5 shrink-0 ml-1"
+              >
+                {node.is_folder && (
+                  <>
+                    <button
+                      type="button"
+                      title="New file in folder"
+                      onClick={() => startCreate(node.path, false)}
+                      className="p-0.5 rounded hover:bg-slate-700/60 text-slate-400 hover:text-white"
+                    >
+                      <FilePlus className="h-3.5 w-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      title="New subfolder"
+                      onClick={() => startCreate(node.path, true)}
+                      className="p-0.5 rounded hover:bg-slate-700/60 text-slate-400 hover:text-white"
+                    >
+                      <FolderPlus className="h-3.5 w-3.5" />
+                    </button>
+                  </>
+                )}
+                {!node.is_folder && isRunnable && !isEntry && (
+                  <button
+                    type="button"
+                    title="Set as entry file to run"
+                    onClick={() => onSetEntryFile(node.path)}
+                    className="p-0.5 rounded hover:bg-slate-700/60 text-slate-400 hover:text-emerald-400"
+                  >
+                    <PlayCircle className="h-3.5 w-3.5" />
+                  </button>
+                )}
+                <button
+                  type="button"
+                  title="Rename"
+                  onClick={() => startRename(node)}
+                  className="p-0.5 rounded hover:bg-slate-700/60 text-slate-400 hover:text-white"
+                >
+                  <Pencil className="h-3 w-3" />
+                </button>
+                <button
+                  type="button"
+                  title="Delete"
+                  onClick={() => onDeleteNode(node)}
+                  className="p-0.5 rounded hover:bg-red-500/20 text-slate-400 hover:text-red-400"
+                >
+                  <Trash2 className="h-3 w-3" />
+                </button>
+              </div>
+            )}
+          </div>
+
+          {node.is_folder && isOpen && (
+            <div>
+              {renderInlineCreate(node.path, depth + 1)}
+              {renderItems(children, depth + 1)}
+            </div>
+          )}
+        </div>
+      );
+    });
+  };
+
+  return (
+    <div
+      className={`flex flex-col h-full select-none border-r ${
+        isDark ? "bg-[#0d1323] border-slate-800" : "bg-slate-50 border-slate-200"
+      }`}
+    >
+      {/* Explorer Header */}
+      <div
+        className={`flex items-center justify-between px-3 py-2.5 border-b ${
+          isDark ? "border-slate-800" : "border-slate-200"
+        }`}
+      >
+        <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+          Files
+        </span>
+        <div className="flex items-center gap-1">
+          <button
+            type="button"
+            title="New File"
+            onClick={() => startCreate("", false)}
+            className={`p-1 rounded transition ${
+              isDark
+                ? "text-slate-400 hover:bg-slate-800 hover:text-white"
+                : "text-slate-600 hover:bg-slate-200"
+            }`}
+          >
+            <FilePlus className="h-3.5 w-3.5" />
+          </button>
+          <button
+            type="button"
+            title="New Folder"
+            onClick={() => startCreate("", true)}
+            className={`p-1 rounded transition ${
+              isDark
+                ? "text-slate-400 hover:bg-slate-800 hover:text-white"
+                : "text-slate-600 hover:bg-slate-200"
+            }`}
+          >
+            <FolderPlus className="h-3.5 w-3.5" />
+          </button>
+          <button
+            type="button"
+            title="Upload file"
+            onClick={() => uploadInputRef.current?.click()}
+            className={`p-1 rounded transition ${
+              isDark
+                ? "text-slate-400 hover:bg-slate-800 hover:text-white"
+                : "text-slate-600 hover:bg-slate-200"
+            }`}
+          >
+            <Upload className="h-3.5 w-3.5" />
+          </button>
+          <button
+            type="button"
+            title="Download Project ZIP"
+            onClick={onDownloadZip}
+            className={`p-1 rounded transition ${
+              isDark
+                ? "text-slate-400 hover:bg-slate-800 hover:text-white"
+                : "text-slate-600 hover:bg-slate-200"
+            }`}
+          >
+            <Download className="h-3.5 w-3.5" />
+          </button>
+          <input
+            ref={uploadInputRef}
+            type="file"
+            multiple
+            className="hidden"
+            onChange={handleUploadFiles}
+          />
+        </div>
+      </div>
+
+      {/* Tree Content */}
+      <div className="flex-1 overflow-y-auto py-1.5">
+        {renderInlineCreate("", 0)}
+        {tree.length === 0 && !creating ? (
+          <div className="px-4 py-6 text-center text-xs text-slate-500">
+            No files yet. Click <span className="text-slate-300">+</span> above to create a file or folder.
+          </div>
+        ) : (
+          renderItems(tree, 0)
+        )}
+      </div>
+
+      {/* Quick Hint */}
+      <div
+        className={`px-3 py-2 border-t text-[11px] ${
+          isDark ? "border-slate-800 text-slate-500" : "border-slate-200 text-slate-500"
+        }`}
+      >
+        Hover items to rename, delete, or set <span className="text-emerald-400 font-medium">main</span>
+      </div>
+    </div>
+  );
+};

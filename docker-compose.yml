@@ -1,0 +1,14 @@
+services:
+  codz:
+    build: .
+    container_name: codz-compiler
+    restart: unless-stopped
+    ports:
+      - "80:8000"
+    env_file:
+      - ./backend/.env
+    volumes:
+      - codz_data:/app/backend/data
+
+volumes:
+  codz_data:
