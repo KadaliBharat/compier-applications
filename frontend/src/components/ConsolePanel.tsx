@@ -1,5 +1,17 @@
 import React, { useEffect, useRef, useState } from "react";
-import { Check, Copy, CornerDownLeft, FileText, Keyboard, Terminal, Trash2 } from "lucide-react";
+import {
+  Check,
+  Copy,
+  CornerDownLeft,
+  FileText,
+  Keyboard,
+  PanelBottom,
+  PanelRight,
+  Square,
+  Terminal,
+  Trash2,
+  X,
+} from "lucide-react";
 import { ConsoleChunk } from "../types";
 
 interface ConsolePanelProps {
@@ -8,6 +20,10 @@ interface ConsolePanelProps {
   exitInfo: { code: number; durationMs: number } | null;
   stdinPreset: string;
   notes: string;
+  dock: "right" | "bottom";
+  onToggleDock: () => void;
+  onCollapse: () => void;
+  onStop: () => void;
   onChangeStdinPreset: (val: string) => void;
   onChangeNotes: (val: string) => void;
   onSendInteractiveInput: (line: string) => void;
@@ -24,6 +40,10 @@ export const ConsolePanel: React.FC<ConsolePanelProps> = ({
   exitInfo,
   stdinPreset,
   notes,
+  dock,
+  onToggleDock,
+  onCollapse,
+  onStop,
   onChangeStdinPreset,
   onChangeNotes,
   onSendInteractiveInput,
@@ -63,7 +83,7 @@ export const ConsolePanel: React.FC<ConsolePanelProps> = ({
 
   return (
     <div
-      className={`flex flex-col h-full border-l ${
+      className={`flex flex-col h-full ${dock === "right" ? "border-l" : "border-t"} ${
         isDark ? "bg-[#090c12] border-white/[0.07]" : "bg-white border-slate-200"
       }`}
     >
@@ -125,6 +145,17 @@ export const ConsolePanel: React.FC<ConsolePanelProps> = ({
         </div>
 
         <div className="flex items-center gap-1">
+          {runState !== "idle" && (
+            <button
+              type="button"
+              onClick={onStop}
+              title="Stop process"
+              className="inline-flex items-center gap-1 rounded-lg bg-rose-600/90 hover:bg-rose-500 px-2 py-1 text-[11px] font-semibold text-white transition mr-1"
+            >
+              <Square className="h-2.5 w-2.5 fill-current" />
+              Stop
+            </button>
+          )}
           {tab === "console" && (
             <>
               <button
@@ -145,6 +176,22 @@ export const ConsolePanel: React.FC<ConsolePanelProps> = ({
               </button>
             </>
           )}
+          <button
+            type="button"
+            onClick={onToggleDock}
+            title={dock === "right" ? "Move console to bottom" : "Move console to right"}
+            className="hidden md:inline-flex p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-white/[0.08] transition"
+          >
+            {dock === "right" ? <PanelBottom className="h-3.5 w-3.5" /> : <PanelRight className="h-3.5 w-3.5" />}
+          </button>
+          <button
+            type="button"
+            onClick={onCollapse}
+            title="Hide console panel"
+            className="hidden md:inline-flex p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-white/[0.08] transition"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
         </div>
       </div>
 
@@ -153,7 +200,7 @@ export const ConsolePanel: React.FC<ConsolePanelProps> = ({
         <div className="flex-1 flex flex-col min-h-0">
           <div
             onClick={() => runState === "running" && inputRef.current?.focus()}
-            className={`flex-1 overflow-y-auto p-4 font-mono text-[13px] leading-relaxed whitespace-pre-wrap break-words ${
+            className={`flex-1 overflow-y-auto p-3.5 font-mono text-[13px] leading-relaxed whitespace-pre-wrap break-words ${
               isDark ? "text-slate-100" : "text-slate-800"
             }`}
           >

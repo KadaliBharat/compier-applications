@@ -1,23 +1,29 @@
-"""Comprehensive automated test suite for Codz: Auth, CSRF, Profile, Persistence, Compiler, and Security."""
+"""Comprehensive automated test suite for Codz: Auth, CSRF, Profile, Persistence, Compiler, Guest Execution, SMTP Reset, OAuth, and Security."""
 import io
+import logging
 import os
+import re
 import secrets
+import smtplib
 import tempfile
 import zipfile
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from unittest.mock import patch
 
 _tmp_dir = Path(tempfile.mkdtemp(prefix="codz_test_db_"))
 _tmp_db = _tmp_dir / "test.db"
 os.environ["DATABASE_URL"] = f"sqlite:///{_tmp_db.as_posix()}"
 os.environ["SECRET_KEY"] = "test-secret-key-at-least-32-characters-long-1234"
-os.environ["REQUIRE_AUTH_FOR_EXECUTION"] = "true"
+os.environ["ALLOW_GUEST_EXECUTION"] = "true"
+os.environ["REQUIRE_AUTH_FOR_EXECUTION"] = "false"
 os.environ["STRICT_SANDBOX"] = "false"
 
+import jwt  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
 from sqlalchemy import create_engine, text  # noqa: E402
 
-from app import runner  # noqa: E402
+from app import auth as auth_mod, runner, security as sec_mod  # noqa: E402
 from app.database import SessionLocal, run_safe_migrations  # noqa: E402
 from app.main import app  # noqa: E402
 from app.models import AuthToken, User  # noqa: E402
@@ -67,20 +73,31 @@ def run_all_tests():
         assert client_a.get("/api/health").status_code == 200
         info = client_a.get("/api/runtime/info").json()
         assert info["python_available"] and info["java_available"]
-        assert info["require_auth_for_execution"] is True
+        assert info["allow_guest_execution"] is True
+        assert info["require_auth_for_execution"] is False
 
-        # 2. Unauthorized access checks
+        prov = anon.get("/api/auth/providers").json()
+        assert prov["allow_guest_execution"] is True
+        assert prov["google_oauth"] is False
+        assert prov["smtp_configured"] is False
+
+        # 2. Private endpoints stay blocked for guests, while strict auth mode blocks anon exec
         assert anon.get("/api/projects").status_code == 401
         assert anon.get("/api/profile/dashboard").status_code == 401
-        assert anon.post("/api/run", json={"language": "python", "entry_file": "main.py", "files": []}).status_code == 401
+        assert anon.get("/api/auth/me").status_code == 401
 
+        runner.settings.require_auth_for_execution = True
         try:
-            with anon.websocket_connect("/ws/run") as ws:
-                ws.send_json({"type": "start", "language": "python", "entry_file": "main.py", "files": []})
-                raise AssertionError("Expected unauthenticated WebSocket to close with 1008")
-        except Exception:
-            pass
-        print("[PASS] Unauthorized REST & WebSocket execution blocked")
+            assert anon.post("/api/run", json={"language": "python", "entry_file": "main.py", "files": []}).status_code == 401
+            try:
+                with anon.websocket_connect("/ws/run") as ws:
+                    ws.send_json({"type": "start", "language": "python", "entry_file": "main.py", "files": []})
+                    raise AssertionError("Expected unauthenticated WebSocket to close with 1008 when require_auth_for_execution=True")
+            except Exception:
+                pass
+        finally:
+            runner.settings.require_auth_for_execution = False
+        print("[PASS] Cloud privacy (401 for guests) & strict require_auth_for_execution enforcement")
 
         # 3. Registration, HttpOnly Cookie, Duplicate Email, CSRF check
         r = client_a.post(
@@ -108,7 +125,7 @@ def run_all_tests():
         assert r_csrf.status_code == 403, f"Expected CSRF 403, got {r_csrf.status_code}"
         print("[PASS] Registration, duplicate prevention, HttpOnly cookies & CSRF enforcement")
 
-        # 4. Email verification & Forgot/Reset password flow
+        # 4. Email verification & Forgot/Reset password flow (SMTP unconfigured 503, SMTP failures 503, real SMTP delivery, no token leaks)
         with SessionLocal() as db:
             alice = db.query(User).filter(User.email == "alice@gmail.com").first()
             raw_verify = secrets.token_urlsafe(24)
@@ -125,29 +142,133 @@ def run_all_tests():
         r_ver = client_a.post("/api/auth/verify-email", json={"token": raw_verify}, headers=csrf_headers(client_a))
         assert r_ver.status_code == 200 and r_ver.json()["email_verified"] is True
 
-        # Forgot password (generic response prevents enumeration even for unknown email)
-        r_fp1 = anon.post("/api/auth/forgot-password", json={"email": "alice@gmail.com"})
-        r_fp2 = anon.post("/api/auth/forgot-password", json={"email": "nobody@gmail.com"})
-        assert r_fp1.status_code == 200 and r_fp1.json() == r_fp2.json()
+        # 4a. Unconfigured SMTP -> 503 (never fakes success or logs token)
+        captured_logs: list[str] = []
 
+        class _ListHandler(logging.Handler):
+            def emit(self, record):
+                captured_logs.append(self.format(record))
+
+        sec_logger = logging.getLogger("codz.security")
+        lh = _ListHandler()
+        sec_logger.addHandler(lh)
+        try:
+            r_nosmtp = anon.post("/api/auth/forgot-password", json={"email": "alice@gmail.com"})
+            assert r_nosmtp.status_code == 503, f"Expected 503 when SMTP unconfigured, got {r_nosmtp.status_code}"
+
+            # 4b. Configure SMTP & test real SMTP send path (mocked smtplib.SMTP), HTML+text + token extraction
+            sent_messages = []
+
+            class FakeSMTP:
+                def __init__(self, host, port, timeout=10):
+                    self.host = host
+                    self.port = port
+
+                def __enter__(self):
+                    return self
+
+                def __exit__(self, exc_type, exc, tb):
+                    return False
+
+                def ehlo(self):
+                    return (250, b"OK")
+
+                def starttls(self, context=None):
+                    return (220, b"Ready")
+
+                def login(self, user, password):
+                    return (235, b"Authenticated")
+
+                def send_message(self, msg):
+                    sent_messages.append(msg)
+
+            sec_mod.settings.smtp_host = "email-smtp.us-east-1.amazonaws.com"
+            sec_mod.settings.smtp_port = 587
+            sec_mod.settings.smtp_username = "AKIA_TEST"
+            sec_mod.settings.smtp_password = "smtp-secret-value"
+            sec_mod.settings.smtp_from = "noreply@codz.dev"
+            sec_mod.settings.smtp_use_tls = True
+            auth_mod.settings.smtp_host = sec_mod.settings.smtp_host
+            auth_mod.settings.smtp_from = sec_mod.settings.smtp_from
+
+            try:
+                with patch("app.security.smtplib.SMTP", FakeSMTP):
+                    r_fp1 = anon.post("/api/auth/forgot-password", json={"email": "alice@gmail.com"})
+                    r_fp2 = anon.post("/api/auth/forgot-password", json={"email": "nobody@gmail.com"})
+                assert r_fp1.status_code == 200 and r_fp1.json() == r_fp2.json()
+                assert len(sent_messages) == 1, "Only registered user triggers actual SMTP message"
+                email_msg = sent_messages[0]
+                plain_part = email_msg.get_body(preferencelist=("plain",)).get_content()
+                html_part = email_msg.get_body(preferencelist=("html",)).get_content()
+                assert "Reset Password" in html_part
+                m_tok = re.search(r"reset_token=([A-Za-z0-9_\-]+)", plain_part)
+                assert m_tok, "Reset link token missing from delivered email"
+                delivered_reset_tok = m_tok.group(1)
+
+                # Confirm reset token & password were NEVER logged
+                joined_logs = "\n".join(captured_logs)
+                assert delivered_reset_tok not in joined_logs
+                assert "smtp-secret-value" not in joined_logs
+
+                # 4c. SMTP auth failure -> 503 cleanly
+                class AuthFailSMTP(FakeSMTP):
+                    def login(self, user, password):
+                        raise smtplib.SMTPAuthenticationError(535, b"5.7.8 Authentication credentials invalid")
+
+                with patch("app.security.smtplib.SMTP", AuthFailSMTP):
+                    r_authfail = anon.post("/api/auth/forgot-password", json={"email": "alice@gmail.com"})
+                assert r_authfail.status_code == 503
+
+                # 4d. SMTP connection unavailable -> 503 cleanly
+                class ConnFailSMTP(FakeSMTP):
+                    def ehlo(self):
+                        raise OSError("Connection refused")
+
+                with patch("app.security.smtplib.SMTP", ConnFailSMTP):
+                    r_connfail = anon.post("/api/auth/forgot-password", json={"email": "alice@gmail.com"})
+                assert r_connfail.status_code == 503
+
+                # Re-issue a valid token since authfail invalidated previous attempt or use fresh SMTP send
+                with patch("app.security.smtplib.SMTP", FakeSMTP):
+                    assert anon.post("/api/auth/forgot-password", json={"email": "alice@gmail.com"}).status_code == 200
+                latest_plain = sent_messages[-1].get_body(preferencelist=("plain",)).get_content()
+                delivered_reset_tok = re.search(r"reset_token=([A-Za-z0-9_\-]+)", latest_plain).group(1)
+            finally:
+                sec_mod.settings.smtp_host = ""
+                sec_mod.settings.smtp_username = ""
+                sec_mod.settings.smtp_password = ""
+                sec_mod.settings.smtp_from = "noreply@codz.local"
+                auth_mod.settings.smtp_host = ""
+                auth_mod.settings.smtp_from = "noreply@codz.local"
+        finally:
+            sec_logger.removeHandler(lh)
+
+        # Reset with delivered single-use token
+        r_rst = anon.post(
+            "/api/auth/reset-password",
+            json={"token": delivered_reset_tok, "new_password": "ResetPassword999"},
+        )
+        assert r_rst.status_code == 200
+
+        # Reused token, malformed token, and bogus valid-length token must fail
+        assert anon.post("/api/auth/reset-password", json={"token": delivered_reset_tok, "new_password": "AnotherPassword1"}).status_code == 400
+        assert anon.post("/api/auth/reset-password", json={"token": "short", "new_password": "AnotherPassword1"}).status_code == 422
+        assert anon.post("/api/auth/reset-password", json={"token": "bogus-invalid-token-at-least-24chars", "new_password": "AnotherPassword1"}).status_code == 400
+
+        # Expired token must fail
         with SessionLocal() as db:
             alice = db.query(User).filter(User.email == "alice@gmail.com").first()
-            raw_reset = secrets.token_urlsafe(24)
+            expired_tok = secrets.token_urlsafe(24)
             db.add(
                 AuthToken(
                     user_id=alice.id,
-                    token_hash=hash_token(raw_reset),
+                    token_hash=hash_token(expired_tok),
                     purpose="reset_password",
-                    expires_at=datetime.now(timezone.utc) + timedelta(minutes=15),
+                    expires_at=datetime.now(timezone.utc) - timedelta(minutes=2),
                 )
             )
             db.commit()
-
-        r_rst = anon.post(
-            "/api/auth/reset-password",
-            json={"token": raw_reset, "new_password": "ResetPassword999"},
-        )
-        assert r_rst.status_code == 200
+        assert anon.post("/api/auth/reset-password", json={"token": expired_tok, "new_password": "AnotherPassword1"}).status_code == 400
 
         # Old session was revoked on password reset
         assert client_a.get("/api/auth/me").status_code == 401
@@ -158,7 +279,7 @@ def run_all_tests():
         # Login with new password succeeds
         r_login = client_a.post("/api/auth/login", json={"email": "alice@gmail.com", "password": "ResetPassword999"})
         assert r_login.status_code == 200
-        print("[PASS] Email verification, forgot/reset password, session revocation & login")
+        print("[PASS] Email verification, SMTP unconfigured/fail 503, real SMTP reset, expiry/replay/session-revocation & login")
 
         # 5. Persistence, Nested Folders, Rename, Delete, Bulk Upload, Guest Import, ZIP Export
         projs = client_a.get("/api/projects").json()
@@ -382,6 +503,169 @@ def run_all_tests():
         finally:
             runner.settings.strict_sandbox = orig_strict
         print("[PASS] Java (single/multi-file/packages/Scanner/repeat/error-recovery), Python, permission isolation, cleanup, path traversal & fail-closed sandbox")
+
+        # 7i. Guest Compiler Execution (Java & Python WITHOUT login, Scanner/input(), multi-file, rate limit, strict sandbox)
+        reset_rate_limits()
+        code_gpy, out_gpy = ws_run_code(
+            anon,
+            "python",
+            "main.py",
+            [{"path": "main.py", "content": "name = input('Enter your name: ')\nprint('Hello', name)"}],
+            ("Enter your name:", "GuestUser\n"),
+        )
+        assert code_gpy == 0 and "Hello GuestUser" in out_gpy, f"Guest Python failed: {out_gpy}"
+
+        guest_java = [
+            {"path": "util/Greeter.java", "content": "package util;\npublic class Greeter { public static String hi(String n) { return \"Hello \" + n; } }"},
+            {"path": "Main.java", "content": "import java.util.Scanner;\nimport util.Greeter;\npublic class Main { public static void main(String[] args) { System.out.println(\"Enter name:\"); System.out.flush(); Scanner sc = new Scanner(System.in); System.out.println(Greeter.hi(sc.nextLine())); } }"},
+        ]
+        code_gj, out_gj = ws_run_code(anon, "java", "Main.java", guest_java, ("Enter name:", "GuestJava\n"))
+        assert code_gj == 0 and "Hello GuestJava" in out_gj, f"Guest Java WS failed: {out_gj}"
+        r_gj_rest = anon.post(
+            "/api/run",
+            json={"language": "java", "entry_file": "Main.java", "files": guest_java, "stdin": "GuestJava\n"},
+        )
+        assert r_gj_rest.status_code == 200 and r_gj_rest.json()["exit_code"] == 0
+        assert "Hello GuestJava" in r_gj_rest.json()["stdout"]
+
+        # Guest strict sandbox fail-closed check
+        runner.settings.strict_sandbox = True
+        try:
+            assert anon.post("/api/run", json={"language": "python", "entry_file": "main.py", "files": [{"path": "main.py", "content": "print(1)"}]}).status_code == 503
+        finally:
+            runner.settings.strict_sandbox = False
+
+        # Guest rate limit enforcement
+        orig_g_limit = runner.settings.guest_exec_rate_limit_per_min
+        runner.settings.guest_exec_rate_limit_per_min = 2
+        reset_rate_limits()
+        try:
+            for _ in range(2):
+                assert anon.post("/api/run", json={"language": "python", "entry_file": "main.py", "files": [{"path": "main.py", "content": "print(1)"}]}).status_code == 200
+            r_rl = anon.post("/api/run", json={"language": "python", "entry_file": "main.py", "files": [{"path": "main.py", "content": "print(1)"}]})
+            assert r_rl.status_code == 429, f"Expected 429 rate limit for guest, got {r_rl.status_code}"
+        finally:
+            runner.settings.guest_exec_rate_limit_per_min = orig_g_limit
+            reset_rate_limits()
+        print("[PASS] Guest execution (Python input(), Java multi-file/Scanner, rate limits, fail-closed sandbox)")
+
+        # 7j. Google OAuth 2.0 Flow (unconfigured 503, state/nonce, cancelled, expired, id_token verification, safe account linking, new user, no token in URL)
+        assert anon.get("/api/auth/google/login").status_code == 503
+
+        auth_mod.settings.google_client_id = "test-google-client-id.apps.googleusercontent.com"
+        auth_mod.settings.google_client_secret = "test-google-secret"
+        auth_mod.settings.google_redirect_uri = "http://testserver/api/auth/google/callback"
+        try:
+            with TestClient(app) as oauth_client, TestClient(app) as oauth_new:
+                r_glogin = oauth_client.get("/api/auth/google/login")
+                assert r_glogin.status_code == 200
+                auth_url = r_glogin.json()["auth_url"]
+                assert "accounts.google.com" in auth_url and "nonce=" in auth_url
+                state_tok = re.search(r"state=([^&]+)", auth_url).group(1)
+
+                # Cancelled login
+                r_cancel = oauth_client.get("/api/auth/google/callback?error=access_denied", follow_redirects=False)
+                assert r_cancel.status_code in (302, 307) and "auth_error=google_cancelled" in r_cancel.headers["location"]
+
+                # Invalid state
+                oauth_client.get("/api/auth/google/login")
+                r_badstate = oauth_client.get("/api/auth/google/callback?code=c1&state=bad.jwt.tok", follow_redirects=False)
+                assert "auth_error=invalid_state" in r_badstate.headers["location"]
+
+                # Expired state
+                r_glogin_exp = oauth_client.get("/api/auth/google/login")
+                exp_nonce = jwt.decode(
+                    re.search(r"state=([^&]+)", r_glogin_exp.json()["auth_url"]).group(1),
+                    auth_mod.settings.secret_key,
+                    algorithms=[auth_mod.settings.algorithm],
+                )["nonce"]
+                exp_state = jwt.encode(
+                    {"purpose": "google_oauth", "nonce": exp_nonce, "exp": datetime.now(timezone.utc) - timedelta(minutes=1)},
+                    auth_mod.settings.secret_key,
+                    algorithm=auth_mod.settings.algorithm,
+                )
+                r_exp = oauth_client.get(f"/api/auth/google/callback?code=c1&state={exp_state}", follow_redirects=False)
+                assert "auth_error=expired_state" in r_exp.headers["location"]
+
+                # Mock httpx.AsyncClient for token exchange + tokeninfo + userinfo
+                decoded_state = jwt.decode(state_tok, auth_mod.settings.secret_key, algorithms=[auth_mod.settings.algorithm])
+                expected_nonce = decoded_state["nonce"]
+
+                def make_mock_async_client(sub_val: str, email_val: str, verified_val: bool):
+                    class _Resp:
+                        def __init__(self, code_num: int, data: dict):
+                            self.status_code = code_num
+                            self._data = data
+                        def json(self):
+                            return self._data
+
+                    class MockAsyncClient:
+                        def __init__(self, *args, **kwargs):
+                            pass
+                        async def __aenter__(self):
+                            return self
+                        async def __aexit__(self, *args):
+                            return False
+                        async def post(self, url, data=None, **kwargs):
+                            return _Resp(200, {"access_token": "goog_acc_secret", "id_token": "goog_id_tok"})
+                        async def get(self, url, **kwargs):
+                            if "tokeninfo" in url:
+                                return _Resp(200, {
+                                    "aud": auth_mod.settings.google_client_id,
+                                    "iss": "https://accounts.google.com",
+                                    "exp": str(int(datetime.now(timezone.utc).timestamp()) + 300),
+                                    "nonce": expected_nonce,
+                                    "sub": sub_val,
+                                    "email_verified": "true" if verified_val else "false",
+                                })
+                            return _Resp(200, {
+                                "sub": sub_val,
+                                "email": email_val,
+                                "email_verified": verified_val,
+                                "name": "Google Tester",
+                                "picture": "https://example.com/pic.png",
+                            })
+                    return MockAsyncClient
+
+                # Unverified Google email must NEVER link to existing email account
+                r_glogin_unv = oauth_client.get("/api/auth/google/login")
+                state_unv = re.search(r"state=([^&]+)", r_glogin_unv.json()["auth_url"]).group(1)
+                expected_nonce = jwt.decode(state_unv, auth_mod.settings.secret_key, algorithms=[auth_mod.settings.algorithm])["nonce"]
+                with patch("app.auth.httpx.AsyncClient", make_mock_async_client("sub-evil-999", "alice@gmail.com", False)):
+                    r_unv = oauth_client.get(f"/api/auth/google/callback?code=c_unv&state={state_unv}", follow_redirects=False)
+                assert "auth_error=email_not_verified" in r_unv.headers["location"]
+
+                # Re-fetch fresh login cookie+state because earlier requests cleared/checked cookie if redirected
+                r_glogin2 = oauth_client.get("/api/auth/google/login")
+                state2 = re.search(r"state=([^&]+)", r_glogin2.json()["auth_url"]).group(1)
+                expected_nonce = jwt.decode(state2, auth_mod.settings.secret_key, algorithms=[auth_mod.settings.algorithm])["nonce"]
+
+                # Safe linking: existing verified user alice@gmail.com -> succeeds, HttpOnly cookie set, no token in URL
+                with patch("app.auth.httpx.AsyncClient", make_mock_async_client("sub-alice-123", "alice@gmail.com", True)):
+                    r_ok = oauth_client.get(f"/api/auth/google/callback?code=authcode1&state={state2}", follow_redirects=False)
+                assert r_ok.status_code in (302, 307)
+                loc = r_ok.headers["location"]
+                assert "access_token" not in loc and "id_token" not in loc and "auth_error" not in loc
+                assert oauth_client.get("/api/auth/me").json()["email"] == "alice@gmail.com"
+
+                # Replay of same state/nonce must fail
+                with patch("app.auth.httpx.AsyncClient", make_mock_async_client("sub-alice-123", "alice@gmail.com", True)):
+                    oauth_client.cookies.set("codz_oauth_state", expected_nonce)
+                    r_replay = oauth_client.get(f"/api/auth/google/callback?code=authcode1&state={state2}", follow_redirects=False)
+                    assert "auth_error=invalid_state" in r_replay.headers["location"]
+
+                # New Google account creation + session
+                r_glogin3 = oauth_new.get("/api/auth/google/login")
+                state3 = re.search(r"state=([^&]+)", r_glogin3.json()["auth_url"]).group(1)
+                expected_nonce = jwt.decode(state3, auth_mod.settings.secret_key, algorithms=[auth_mod.settings.algorithm])["nonce"]
+                with patch("app.auth.httpx.AsyncClient", make_mock_async_client("sub-new-999", "newgoogle@gmail.com", True)):
+                    r_new = oauth_new.get(f"/api/auth/google/callback?code=authcode2&state={state3}", follow_redirects=False)
+                assert "auth_error" not in r_new.headers["location"]
+                assert oauth_new.get("/api/auth/me").json()["email"] == "newgoogle@gmail.com"
+        finally:
+            auth_mod.settings.google_client_id = ""
+            auth_mod.settings.google_client_secret = ""
+        print("[PASS] Google OAuth (state/nonce, cancel, expired, replay, ID token claims, safe linking, new user, HttpOnly session)")
 
         # 8. Account deletion
         r_del = client_b.request(

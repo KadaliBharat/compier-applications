@@ -27,8 +27,12 @@ class Settings(BaseSettings):
     max_processes: int = 24
     max_file_size_mb: int = 8
     max_concurrent_jobs: int = 3
+    max_concurrent_guest_jobs: int = 1
     max_payload_bytes: int = 2 * 1024 * 1024  # 2 MB workspace payload
-    require_auth_for_execution: bool = True
+    exec_rate_limit_per_min: int = 30
+    guest_exec_rate_limit_per_min: int = 12
+    allow_guest_execution: bool = True
+    require_auth_for_execution: bool = False
     strict_sandbox: bool = False  # Set true on Linux production EC2 (enforces bwrap + unprivileged runner)
     sandbox_mode: str = "auto"  # auto | bwrap | rlimit
     sandbox_runner_user: str = "codzrunner"
@@ -58,12 +62,20 @@ class Settings(BaseSettings):
         return [o.strip() for o in self.cors_origins.split(",") if o.strip()]
 
     @property
+    def guest_execution_enabled(self) -> bool:
+        return bool(self.allow_guest_execution and not self.require_auth_for_execution)
+
+    @property
     def google_oauth_enabled(self) -> bool:
-        return bool(self.google_client_id.strip() and self.google_client_secret.strip())
+        return bool(
+            self.google_client_id.strip()
+            and self.google_client_secret.strip()
+            and self.google_redirect_uri.strip()
+        )
 
     @property
     def smtp_enabled(self) -> bool:
-        return bool(self.smtp_host.strip())
+        return bool(self.smtp_host.strip() and self.smtp_from.strip())
 
     def validate_production_security(self) -> None:
         if self.app_env.lower() == "production":

@@ -204,6 +204,7 @@ export const api = {
       python_available: boolean;
       java_available: boolean;
       exec_timeout_sec: number;
+      allow_guest_execution: boolean;
       require_auth_for_execution: boolean;
     }>("/api/runtime/info"),
 };

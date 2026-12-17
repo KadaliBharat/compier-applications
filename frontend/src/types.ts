@@ -16,6 +16,7 @@ export interface User {
 export interface AuthProviders {
   email_password: boolean;
   guest_mode: boolean;
+  allow_guest_execution: boolean;
   google_oauth: boolean;
   smtp_configured: boolean;
   require_auth_for_execution: boolean;

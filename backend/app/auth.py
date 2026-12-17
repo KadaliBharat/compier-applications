@@ -1,5 +1,7 @@
 import re
 import secrets
+import threading
+import time
 from datetime import datetime, timedelta, timezone
 from typing import Optional
 from urllib.parse import urlencode
@@ -26,11 +28,16 @@ from .schemas import (
     VerifyEmailRequest,
 )
 from .security import (
+    EmailDeliveryError,
+    EmailNotConfiguredError,
+    build_password_reset_email,
+    build_verification_email,
     check_rate_limit,
     client_ip,
     hash_token,
     log_activity,
     send_transactional_email,
+    validate_smtp_config,
     verify_csrf,
 )
 from .templates import JAVA_STARTER_FILES, PYTHON_STARTER_FILES
@@ -40,6 +47,21 @@ security = HTTPBearer(auto_error=False)
 settings = get_settings()
 
 OAUTH_STATE_COOKIE = "codz_oauth_state"
+_oauth_nonce_lock = threading.Lock()
+_consumed_oauth_nonces: dict[str, float] = {}
+
+
+def _consume_oauth_nonce_once(nonce: str) -> bool:
+    """Prevent state/nonce replay within its 10-minute lifetime."""
+    now = time.monotonic()
+    with _oauth_nonce_lock:
+        expired = [k for k, exp_ts in _consumed_oauth_nonces.items() if exp_ts < now]
+        for k in expired:
+            _consumed_oauth_nonces.pop(k, None)
+        if nonce in _consumed_oauth_nonces:
+            return False
+        _consumed_oauth_nonces[nonce] = now + 700.0
+        return True
 
 
 def hash_password(password: str) -> str:
@@ -256,6 +278,7 @@ def auth_providers(request: Request, response: Response):
     return {
         "email_password": True,
         "guest_mode": True,
+        "allow_guest_execution": settings.guest_execution_enabled,
         "google_oauth": settings.google_oauth_enabled,
         "smtp_configured": settings.smtp_enabled,
         "require_auth_for_execution": settings.require_auth_for_execution,
@@ -287,10 +310,13 @@ def register_with_email(body: EmailRegisterRequest, request: Request, response: 
 
     verify_token = _issue_auth_token(db, user, "verify_email", ttl_minutes=60 * 24)
     verify_link = f"{settings.frontend_url.rstrip('/')}/?verify_token={verify_token}"
+    v_subj, v_txt, v_html = build_verification_email(verify_link, user.name)
     send_transactional_email(
         normalized_email,
-        "Verify your Codz account email",
-        f"Welcome to Codz!\n\nVerify your email by opening:\n{verify_link}\n",
+        v_subj,
+        v_txt,
+        v_html,
+        raise_on_error=False,
     )
 
     _, csrf_token = _create_session_and_cookies(response, request, db, user)
@@ -339,20 +365,19 @@ def resend_verification(
     if current_user.email_verified:
         return {"message": "Email is already verified."}
 
+    try:
+        validate_smtp_config()
+    except EmailNotConfiguredError as exc:
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc))
+
     token = _issue_auth_token(db, current_user, "verify_email", ttl_minutes=60 * 24)
     verify_link = f"{settings.frontend_url.rstrip('/')}/?verify_token={token}"
-    sent = send_transactional_email(
-        current_user.email,
-        "Verify your Codz account email",
-        f"Click to verify your email:\n{verify_link}\n",
-    )
-    return {
-        "message": (
-            "Verification email sent."
-            if sent
-            else "SMTP is not configured on this server; verification token logged to server logs."
-        )
-    }
+    v_subj, v_txt, v_html = build_verification_email(verify_link, current_user.name)
+    try:
+        send_transactional_email(current_user.email, v_subj, v_txt, v_html, raise_on_error=True)
+    except (EmailNotConfiguredError, EmailDeliveryError) as exc:
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc))
+    return {"message": "Verification email sent."}
 
 
 @router.post("/verify-email")
@@ -382,17 +407,48 @@ def verify_email(body: VerifyEmailRequest, request: Request, db: Session = Depen
 @router.post("/forgot-password")
 def forgot_password(body: ForgotPasswordRequest, request: Request, db: Session = Depends(get_db)):
     check_rate_limit(f"forgot:{client_ip(request)}", max_requests=8, window_seconds=300)
+    try:
+        validate_smtp_config()
+    except EmailNotConfiguredError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=str(exc),
+        )
+
     normalized_email = body.email.strip().lower()
     user = db.query(User).filter(User.email == normalized_email).first()
     if user:
+        now = datetime.now(timezone.utc)
+        db.query(AuthToken).filter(
+            AuthToken.user_id == user.id,
+            AuthToken.purpose == "reset_password",
+            AuthToken.used_at.is_(None),
+        ).update({"used_at": now}, synchronize_session=False)
+        db.commit()
+
         reset_tok = _issue_auth_token(db, user, "reset_password", ttl_minutes=15)
         reset_link = f"{settings.frontend_url.rstrip('/')}/?reset_token={reset_tok}"
-        send_transactional_email(
-            normalized_email,
-            "Reset your Codz password",
-            f"Reset your password (expires in 15 minutes):\n{reset_link}\n",
-        )
-    # Generic response prevents email enumeration
+        subj, text_body, html_body = build_password_reset_email(reset_link, user.name)
+        try:
+            send_transactional_email(
+                normalized_email,
+                subj,
+                text_body,
+                html_body,
+                raise_on_error=True,
+            )
+        except (EmailNotConfiguredError, EmailDeliveryError) as exc:
+            # Invalidate un-sent token so a failed delivery cannot leave live tokens behind
+            tok_hash = hash_token(reset_tok)
+            db.query(AuthToken).filter(AuthToken.token_hash == tok_hash).update(
+                {"used_at": datetime.now(timezone.utc)}, synchronize_session=False
+            )
+            db.commit()
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail=f"Unable to deliver reset email right now: {exc}",
+            )
+    # Generic response prevents email enumeration once SMTP availability is verified
     return {"message": "If an account with that email exists, password reset instructions have been sent."}
 
 
@@ -460,7 +516,7 @@ def google_login_redirect(response: Response):
     if not settings.google_oauth_enabled:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="Google OAuth is not configured on this server. Set GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET in .env.",
+            detail="Google OAuth is not configured on this server. Set GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET, and GOOGLE_REDIRECT_URI in .env.",
         )
     nonce = secrets.token_urlsafe(24)
     state = jwt.encode(
@@ -482,12 +538,65 @@ def google_login_redirect(response: Response):
         "redirect_uri": settings.google_redirect_uri,
         "response_type": "code",
         "scope": "openid email profile",
-        "access_type": "offline",
         "prompt": "select_account",
         "state": state,
+        "nonce": nonce,
     }
     url = f"https://accounts.google.com/o/oauth2/v2/auth?{urlencode(params)}"
     return {"auth_url": url}
+
+
+async def _verify_google_identity(
+    client: httpx.AsyncClient,
+    token_payload: dict,
+    expected_nonce: str,
+) -> tuple[Optional[dict], Optional[str]]:
+    """Verify Google OAuth ID token claims (iss/aud/exp/nonce) and userinfo profile."""
+    id_token = token_payload.get("id_token")
+    access_token = token_payload.get("access_token")
+    if not access_token:
+        return None, "token_exchange_failed"
+
+    verified_claims: Optional[dict] = None
+    if id_token:
+        ti_resp = await client.get(
+            "https://oauth2.googleapis.com/tokeninfo",
+            params={"id_token": id_token},
+        )
+        if ti_resp.status_code != 200:
+            return None, "invalid_id_token"
+        verified_claims = ti_resp.json()
+        aud = verified_claims.get("aud")
+        iss = verified_claims.get("iss")
+        exp_raw = verified_claims.get("exp")
+        tok_nonce = verified_claims.get("nonce")
+        if aud != settings.google_client_id:
+            return None, "invalid_audience"
+        if iss not in ("https://accounts.google.com", "accounts.google.com"):
+            return None, "invalid_issuer"
+        try:
+            if int(exp_raw or 0) <= int(time.time()):
+                return None, "expired_id_token"
+        except (TypeError, ValueError):
+            return None, "invalid_id_token"
+        if tok_nonce and not secrets.compare_digest(str(tok_nonce), expected_nonce):
+            return None, "invalid_nonce"
+
+    userinfo_resp = await client.get(
+        "https://www.googleapis.com/oauth2/v3/userinfo",
+        headers={"Authorization": f"Bearer {access_token}"},
+    )
+    if userinfo_resp.status_code != 200:
+        return None, "userinfo_failed"
+    info = userinfo_resp.json()
+
+    if verified_claims:
+        if verified_claims.get("sub") and info.get("sub") and verified_claims["sub"] != info["sub"]:
+            return None, "identity_mismatch"
+        if "email_verified" in verified_claims:
+            id_verified = str(verified_claims.get("email_verified")).lower() == "true"
+            info["email_verified"] = bool(info.get("email_verified")) and id_verified
+    return info, None
 
 
 @router.get("/google/callback")
@@ -506,8 +615,13 @@ async def google_callback(
         resp.delete_cookie(OAUTH_STATE_COOKIE, path="/api/auth/google")
         return resp
 
-    if error or not code or not state or not state_nonce_cookie:
+    if not settings.google_oauth_enabled:
+        return _error_redirect("google_not_configured")
+
+    if error:
         return _error_redirect("google_cancelled")
+    if not code or not state or not state_nonce_cookie:
+        return _error_redirect("invalid_state")
 
     try:
         decoded = jwt.decode(state, settings.secret_key, algorithms=[settings.algorithm])
@@ -515,8 +629,13 @@ async def google_callback(
             decoded.get("nonce", ""), state_nonce_cookie
         ):
             return _error_redirect("invalid_state")
-    except jwt.PyJWTError:
+    except jwt.ExpiredSignatureError:
         return _error_redirect("expired_state")
+    except jwt.PyJWTError:
+        return _error_redirect("invalid_state")
+
+    if not _consume_oauth_nonce_once(state_nonce_cookie):
+        return _error_redirect("invalid_state")
 
     async with httpx.AsyncClient(timeout=15.0) as client:
         token_resp = await client.post(
@@ -531,16 +650,13 @@ async def google_callback(
         )
         if token_resp.status_code != 200:
             return _error_redirect("token_exchange_failed")
-        access_token = token_resp.json().get("access_token")
-        userinfo_resp = await client.get(
-            "https://www.googleapis.com/oauth2/v3/userinfo",
-            headers={"Authorization": f"Bearer {access_token}"},
-        )
-        if userinfo_resp.status_code != 200:
-            return _error_redirect("userinfo_failed")
-        info = userinfo_resp.json()
+        info, identity_err = await _verify_google_identity(client, token_resp.json(), state_nonce_cookie)
+        if identity_err or not info:
+            return _error_redirect(identity_err or "userinfo_failed")
 
     google_sub = info.get("sub")
+    if not google_sub:
+        return _error_redirect("userinfo_failed")
     email = (info.get("email") or "").strip().lower() or None
     email_verified = bool(info.get("email_verified", False))
     name = info.get("name") or (email.split("@")[0] if email else "Google User")
@@ -548,7 +664,15 @@ async def google_callback(
 
     user = db.query(User).filter(User.google_sub == google_sub).first()
     if not user and email:
-        user = db.query(User).filter(User.email == email).first()
+        existing_by_email = db.query(User).filter(User.email == email).first()
+        if existing_by_email:
+            # Never link an unverified Google email to an existing password/cloud account
+            if not email_verified:
+                return _error_redirect("email_not_verified")
+            if existing_by_email.google_sub and existing_by_email.google_sub != google_sub:
+                return _error_redirect("account_conflict")
+            user = existing_by_email
+
     if user:
         user.google_sub = google_sub
         if email_verified:
@@ -558,13 +682,15 @@ async def google_callback(
         log_activity(db, user.id, "login", "Signed in via Google OAuth")
         db.commit()
     else:
+        if not email or not email_verified:
+            return _error_redirect("email_not_verified")
         uname = unique_username(db, email.split("@")[0] if email else name)
         user = User(
             name=name,
             username=uname,
             email=email,
             password_hash=None,
-            email_verified=email_verified,
+            email_verified=True,
             profession="Developer",
             auth_provider="google",
             google_sub=google_sub,

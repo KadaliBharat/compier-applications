@@ -1,4 +1,6 @@
 import asyncio
+from contextlib import AsyncExitStack
+import json
 import os
 import re
 import shlex
@@ -14,11 +16,11 @@ from typing import Callable, Optional
 from fastapi import APIRouter, Depends, HTTPException, Request, WebSocket, WebSocketDisconnect, status
 from sqlalchemy.orm import Session
 
-from .auth import _resolve_user_from_token, get_user_from_websocket
+from .auth import _resolve_user_from_token
 from .config import get_settings
 from .database import SessionLocal
 from .schemas import SyncRunRequest
-from .security import check_rate_limit, verify_csrf
+from .security import check_rate_limit, client_ip, verify_csrf
 
 router = APIRouter(tags=["runner"])
 settings = get_settings()
@@ -29,6 +31,7 @@ ANY_CLASS_RE = re.compile(r"\bclass\s+([A-Za-z_]\w*)")
 MAIN_METHOD_RE = re.compile(r"\bpublic\s+static\s+void\s+main\s*\(")
 
 _CONCURRENCY_SEMAPHORE = asyncio.Semaphore(max(1, settings.max_concurrent_jobs))
+_GUEST_SEMAPHORE = asyncio.Semaphore(max(1, settings.max_concurrent_guest_jobs))
 
 
 class SandboxUnavailableError(RuntimeError):
@@ -387,6 +390,7 @@ def runtime_info():
         "java_available": bool(javac_exe and java_exe),
         "exec_timeout_sec": settings.exec_timeout_sec,
         "max_memory_mb": settings.max_memory_mb,
+        "allow_guest_execution": settings.guest_execution_enabled,
         "require_auth_for_execution": settings.require_auth_for_execution,
         "sandbox": {
             "os": caps["os"],
@@ -398,27 +402,78 @@ def runtime_info():
     }
 
 
+def _extract_ws_ip(websocket: WebSocket) -> str:
+    forwarded = websocket.headers.get("x-forwarded-for")
+    if forwarded:
+        return forwarded.split(",")[0].strip()[:64]
+    if websocket.client and websocket.client.host:
+        return websocket.client.host[:64]
+    return "unknown"
+
+
+def _authorize_and_rate_limit_execution(
+    token: Optional[str],
+    ip_addr: str,
+    guest_session: Optional[str],
+) -> tuple[bool, Optional[str]]:
+    """
+    Validate execution eligibility and apply per-user or per-IP guest rate limits.
+    Returns (is_guest, user_id). Raises HTTPException if unauthorized or rate-limited.
+    """
+    user_id: Optional[str] = None
+    if token:
+        db: Session = SessionLocal()
+        try:
+            try:
+                user, _ = _resolve_user_from_token(token, db)
+                user_id = user.id
+            except HTTPException:
+                if not settings.guest_execution_enabled:
+                    raise
+        finally:
+            db.close()
+
+    if user_id:
+        check_rate_limit(
+            f"exec:user:{user_id}",
+            max_requests=max(1, settings.exec_rate_limit_per_min),
+            window_seconds=60,
+        )
+        return False, user_id
+
+    if not settings.guest_execution_enabled:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Sign in to run code")
+
+    check_rate_limit(
+        f"exec:guest_ip:{ip_addr}",
+        max_requests=max(1, settings.guest_exec_rate_limit_per_min),
+        window_seconds=60,
+    )
+    if guest_session:
+        check_rate_limit(
+            f"exec:guest_sess:{guest_session[:48]}",
+            max_requests=max(1, settings.guest_exec_rate_limit_per_min),
+            window_seconds=60,
+        )
+    return True, None
+
+
 @router.post("/api/run")
 async def run_sync(
     body: SyncRunRequest,
     request: Request,
     _: None = Depends(verify_csrf),
 ):
-    """REST execution endpoint (requires authenticated user when require_auth_for_execution=True)."""
-    if settings.require_auth_for_execution:
-        db = SessionLocal()
-        try:
-            auth_header = request.headers.get("authorization", "")
-            token = request.cookies.get(settings.cookie_name)
-            if not token and auth_header.lower().startswith("bearer "):
-                token = auth_header[7:].strip()
-            if not token:
-                raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Sign in to run code")
-            user, _ = _resolve_user_from_token(token, db)
-            user_id = user.id
-        finally:
-            db.close()
-        check_rate_limit(f"exec:{user_id}", max_requests=30, window_seconds=60)
+    """REST execution endpoint supporting authenticated users and sandboxed guest mode."""
+    auth_header = request.headers.get("authorization", "")
+    token = request.cookies.get(settings.cookie_name)
+    if not token and auth_header.lower().startswith("bearer "):
+        token = auth_header[7:].strip()
+    guest_sess = request.headers.get("x-codz-guest-id") or request.cookies.get("codz_guest")
+    is_guest, _ = _authorize_and_rate_limit_execution(token, client_ip(request), guest_sess)
+
+    if len(body.files) > 200:
+        raise HTTPException(status_code=400, detail="Too many files in workspace (max 200).")
 
     workdir = Path(tempfile.mkdtemp(prefix="codz_sync_"))
     started = time.perf_counter()
@@ -430,7 +485,10 @@ async def run_sync(
 
         py_exe, javac_exe, java_exe = _resolve_toolchain()
 
-        async with _CONCURRENCY_SEMAPHORE:
+        async with AsyncExitStack() as sem_stack:
+            if is_guest:
+                await sem_stack.enter_async_context(_GUEST_SEMAPHORE)
+            await sem_stack.enter_async_context(_CONCURRENCY_SEMAPHORE)
             if body.language == "java":
                 if not javac_exe or not java_exe:
                     raise HTTPException(status_code=503, detail="Java JDK (javac/java) is not installed")
@@ -566,21 +624,25 @@ async def run_sync(
 
 @router.websocket("/ws/run")
 async def ws_run(websocket: WebSocket):
-    if settings.require_auth_for_execution:
-        db: Session = SessionLocal()
-        try:
-            user = get_user_from_websocket(websocket, db)
-            user_id = user.id if user else None
-        finally:
-            db.close()
-        if not user_id:
-            await websocket.close(code=1008, reason="Authentication required to run code")
-            return
-        try:
-            check_rate_limit(f"exec:{user_id}", max_requests=30, window_seconds=60)
-        except HTTPException:
-            await websocket.close(code=1008, reason="Execution rate limit exceeded")
-            return
+    token = websocket.cookies.get(settings.cookie_name)
+    if not token:
+        auth_header = websocket.headers.get("authorization", "")
+        if auth_header.lower().startswith("bearer "):
+            token = auth_header[7:].strip()
+    guest_sess = websocket.cookies.get("codz_guest") or websocket.headers.get("x-codz-guest-id")
+    try:
+        is_guest, _ = _authorize_and_rate_limit_execution(token, _extract_ws_ip(websocket), guest_sess)
+    except HTTPException as exc:
+        if exc.status_code == status.HTTP_429_TOO_MANY_REQUESTS:
+            reason = (
+                "Guest execution rate limit reached. Please wait a minute or sign in."
+                if not token
+                else "Execution rate limit exceeded"
+            )
+        else:
+            reason = "Authentication required to run code"
+        await websocket.close(code=1008, reason=reason)
+        return
 
     await websocket.accept()
     workdir: Optional[Path] = None
@@ -594,8 +656,13 @@ async def ws_run(websocket: WebSocket):
             pass
 
     try:
-        init_msg = await websocket.receive_json()
-        if init_msg.get("type") != "start":
+        raw_text = await websocket.receive_text()
+        if len(raw_text.encode("utf-8", errors="replace")) > settings.max_payload_bytes + 65536:
+            await send_evt("stderr", data="[Workspace error] Payload exceeds maximum allowed size.\n")
+            await send_evt("exit", code=1, duration_ms=0)
+            return
+        init_msg = json.loads(raw_text)
+        if not isinstance(init_msg, dict) or init_msg.get("type") != "start":
             await send_evt("stderr", data="Expected 'start' message.\n")
             await send_evt("exit", code=1, duration_ms=0)
             return
@@ -621,7 +688,10 @@ async def ws_run(websocket: WebSocket):
         py_exe, javac_exe, java_exe = _resolve_toolchain()
         started = time.perf_counter()
 
-        async with _CONCURRENCY_SEMAPHORE:
+        async with AsyncExitStack() as sem_stack:
+            if is_guest:
+                await sem_stack.enter_async_context(_GUEST_SEMAPHORE)
+            await sem_stack.enter_async_context(_CONCURRENCY_SEMAPHORE)
             if language == "java":
                 if not javac_exe or not java_exe:
                     await send_evt("stderr", data="Java JDK (javac/java) is not installed on this server.\n")

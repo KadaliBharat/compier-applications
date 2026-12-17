@@ -25,6 +25,7 @@ import {
   Terminal,
   Trash2,
   User as UserIcon,
+  WrapText,
   X,
 } from "lucide-react";
 import { api, getRunnerWsUrl } from "./api";
@@ -54,7 +55,15 @@ function loadGuestProjects(): Project[] {
   return makeDefaultGuestProjects();
 }
 
-function loadPrefs(): { isDark: boolean; fontSize: number; leftWidth: number; rightWidth: number } {
+function loadPrefs(): {
+  isDark: boolean;
+  fontSize: number;
+  leftWidth: number;
+  rightWidth: number;
+  bottomHeight: number;
+  consoleDock: "right" | "bottom";
+  wordWrap: boolean;
+} {
   try {
     const raw = localStorage.getItem(PREFS_KEY);
     if (raw) {
@@ -62,14 +71,25 @@ function loadPrefs(): { isDark: boolean; fontSize: number; leftWidth: number; ri
       return {
         isDark: typeof p.isDark === "boolean" ? p.isDark : true,
         fontSize: typeof p.fontSize === "number" ? p.fontSize : 14,
-        leftWidth: typeof p.leftWidth === "number" ? p.leftWidth : 252,
-        rightWidth: typeof p.rightWidth === "number" ? p.rightWidth : 410,
+        leftWidth: typeof p.leftWidth === "number" ? p.leftWidth : 264,
+        rightWidth: typeof p.rightWidth === "number" ? p.rightWidth : 340,
+        bottomHeight: typeof p.bottomHeight === "number" ? p.bottomHeight : 230,
+        consoleDock: p.consoleDock === "bottom" ? "bottom" : "right",
+        wordWrap: typeof p.wordWrap === "boolean" ? p.wordWrap : true,
       };
     }
   } catch {
     // ignore
   }
-  return { isDark: true, fontSize: 14, leftWidth: 252, rightWidth: 410 };
+  return {
+    isDark: true,
+    fontSize: 14,
+    leftWidth: 264,
+    rightWidth: 340,
+    bottomHeight: 230,
+    consoleDock: "right",
+    wordWrap: true,
+  };
 }
 
 function getMonacoLanguage(path: string | null): string {
@@ -95,6 +115,10 @@ export default function App() {
   const [fontSize, setFontSize] = useState(initialPrefs.fontSize);
   const [leftWidth, setLeftWidth] = useState(initialPrefs.leftWidth);
   const [rightWidth, setRightWidth] = useState(initialPrefs.rightWidth);
+  const [bottomHeight, setBottomHeight] = useState(initialPrefs.bottomHeight);
+  const [consoleDock, setConsoleDock] = useState<"right" | "bottom">(initialPrefs.consoleDock);
+  const [consoleCollapsed, setConsoleCollapsed] = useState(false);
+  const [wordWrap, setWordWrap] = useState(initialPrefs.wordWrap);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [mobilePane, setMobilePane] = useState<"files" | "editor" | "console">("editor");
 
@@ -103,9 +127,10 @@ export default function App() {
   const [providers, setProviders] = useState<AuthProviders>({
     email_password: true,
     guest_mode: true,
+    allow_guest_execution: true,
     google_oauth: false,
     smtp_configured: false,
-    require_auth_for_execution: true,
+    require_auth_for_execution: false,
   });
 
   // Modals & Views
@@ -135,6 +160,22 @@ export default function App() {
   const [newProjLang, setNewProjLang] = useState<Language>("python");
   const [projectMenuOpen, setProjectMenuOpen] = useState(false);
   const [projectFilter, setProjectFilter] = useState("");
+  const projectMenuRef = useRef<HTMLDivElement | null>(null);
+  const profileMenuRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    const onDocMouseDown = (e: MouseEvent) => {
+      const target = e.target as Node | null;
+      if (projectMenuOpen && projectMenuRef.current && target && !projectMenuRef.current.contains(target)) {
+        setProjectMenuOpen(false);
+      }
+      if (profileMenuOpen && profileMenuRef.current && target && !profileMenuRef.current.contains(target)) {
+        setProfileMenuOpen(false);
+      }
+    };
+    document.addEventListener("mousedown", onDocMouseDown);
+    return () => document.removeEventListener("mousedown", onDocMouseDown);
+  }, [projectMenuOpen, profileMenuOpen]);
 
   // Runner state
   const [runState, setRunState] = useState<"idle" | "compiling" | "running">("idle");
@@ -153,8 +194,11 @@ export default function App() {
 
   useEffect(() => {
     document.documentElement.classList.toggle("dark", isDark);
-    localStorage.setItem(PREFS_KEY, JSON.stringify({ isDark, fontSize, leftWidth, rightWidth }));
-  }, [isDark, fontSize, leftWidth, rightWidth]);
+    localStorage.setItem(
+      PREFS_KEY,
+      JSON.stringify({ isDark, fontSize, leftWidth, rightWidth, bottomHeight, consoleDock, wordWrap })
+    );
+  }, [isDark, fontSize, leftWidth, rightWidth, bottomHeight, consoleDock, wordWrap]);
 
   useEffect(() => {
     if (!user && authChecked) {
@@ -285,7 +329,17 @@ export default function App() {
         setAuthModalOpen(true);
       } else if (authErr) {
         window.history.replaceState({}, document.title, window.location.pathname);
-        showToast(`Google sign-in failed: ${authErr}`);
+        const errorMessages: Record<string, string> = {
+          google_cancelled: "Google sign-in was cancelled.",
+          invalid_state: "Google sign-in security check failed (invalid state). Please try again.",
+          expired_state: "Google sign-in session expired. Please try again.",
+          email_not_verified: "Your Google email address must be verified before linking an account.",
+          google_not_configured: "Google OAuth is not configured on this server yet.",
+          token_exchange_failed: "Google token exchange failed. Check client credentials and redirect URI.",
+          invalid_id_token: "Could not verify Google identity token.",
+          account_conflict: "This email is already linked to a different Google account.",
+        };
+        showToast(errorMessages[authErr] || `Google sign-in failed: ${authErr}`);
       }
 
       try {
@@ -858,7 +912,8 @@ export default function App() {
 
   const handleRun = useCallback(() => {
     if (!activeProject || runState !== "idle") return;
-    if (providers.require_auth_for_execution && !user) {
+    const guestExecAllowed = providers.allow_guest_execution && !providers.require_auth_for_execution;
+    if (!user && !guestExecAllowed) {
       setAuthInitialMode("login");
       setAuthModalOpen(true);
       showToast("Sign in or create an account to execute code securely.");
@@ -868,6 +923,7 @@ export default function App() {
     if (window.innerWidth < 768) {
       setMobilePane("console");
     }
+    setConsoleCollapsed(false);
     wsRef.current?.close();
     setConsoleChunks([]);
     setExitInfo(null);
@@ -909,15 +965,15 @@ export default function App() {
     };
 
     ws.onerror = () => {
-      appendChunk("stderr", "WebSocket connection error or unauthorized session.\n");
+      appendChunk("stderr", "WebSocket connection error.\n");
       setRunState("idle");
     };
 
     ws.onclose = (ev) => {
-      if (ev.code === 1008) appendChunk("stderr", `${ev.reason || "Authentication required to run code."}\n`);
+      if (ev.code === 1008) appendChunk("stderr", `${ev.reason || "Execution blocked or rate limit reached."}\n`);
       setRunState((cur) => (cur !== "idle" ? "idle" : cur));
     };
-  }, [activeProject, appendChunk, providers.require_auth_for_execution, runState, runTarget, showToast, stdinPreset, user]);
+  }, [activeProject, appendChunk, providers.allow_guest_execution, providers.require_auth_for_execution, runState, runTarget, showToast, stdinPreset, user]);
 
   const handleStop = () => {
     if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
@@ -984,7 +1040,19 @@ export default function App() {
   const startResizeRight = (e: React.MouseEvent) => {
     const startX = e.clientX;
     const startW = rightWidth;
-    const onMove = (ev: MouseEvent) => setRightWidth(Math.max(280, Math.min(680, startW - (ev.clientX - startX))));
+    const onMove = (ev: MouseEvent) => setRightWidth(Math.max(260, Math.min(620, startW - (ev.clientX - startX))));
+    const onUp = () => {
+      window.removeEventListener("mousemove", onMove);
+      window.removeEventListener("mouseup", onUp);
+    };
+    window.addEventListener("mousemove", onMove);
+    window.addEventListener("mouseup", onUp);
+  };
+
+  const startResizeBottom = (e: React.MouseEvent) => {
+    const startY = e.clientY;
+    const startH = bottomHeight;
+    const onMove = (ev: MouseEvent) => setBottomHeight(Math.max(150, Math.min(480, startH - (ev.clientY - startY))));
     const onUp = () => {
       window.removeEventListener("mousemove", onMove);
       window.removeEventListener("mouseup", onUp);
@@ -998,6 +1066,44 @@ export default function App() {
     await flushPendingSaves();
     setDashboardTab(t);
     setViewMode("dashboard");
+  };
+
+  const lastSavedStr = lastSavedAt
+    ? lastSavedAt.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" })
+    : "";
+
+  const filteredDropdownProjects = projects.filter((p) =>
+    p.name.toLowerCase().includes(projectFilter.trim().toLowerCase())
+  );
+
+  const guestListForPopup = useMemo(() => {
+    const list = user ? loadGuestProjects() : projects;
+    return list.filter((p) => p.name.toLowerCase().includes(projectFilter.trim().toLowerCase()));
+  }, [user, projects, projectFilter]);
+
+  const handleImportSingleGuest = async (target: Project) => {
+    if (!user) return;
+    setProjectMenuOpen(false);
+    try {
+      const imported = await api.importWorkspace({
+        name: `${target.name} (Guest Import)`,
+        language: target.language,
+        entry_file: target.entry_file,
+        notes: target.notes || "",
+        nodes: (target.nodes || []).map((n) => ({
+          path: n.path,
+          is_folder: n.is_folder,
+          content: n.content,
+        })),
+      });
+      setProjects((prev) => [imported, ...prev]);
+      setActiveProjectId(imported.id);
+      setOpenTabs([imported.entry_file]);
+      setActiveFilePath(imported.entry_file);
+      showToast(`Imported '${target.name}' to your cloud projects!`);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : "Import failed");
+    }
   };
 
   if (viewMode === "dashboard" && user) {
@@ -1033,14 +1139,6 @@ export default function App() {
     );
   }
 
-  const lastSavedStr = lastSavedAt
-    ? lastSavedAt.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" })
-    : "";
-
-  const filteredDropdownProjects = projects.filter((p) =>
-    p.name.toLowerCase().includes(projectFilter.trim().toLowerCase())
-  );
-
   return (
     <div
       className={`flex flex-col h-screen w-screen overflow-hidden ${
@@ -1049,7 +1147,7 @@ export default function App() {
     >
       {/* Compact Premium Top Navigation */}
       <header
-        className={`flex items-center justify-between px-3 py-2 border-b shrink-0 gap-2 ${
+        className={`relative z-30 flex items-center justify-between px-3 py-2 border-b shrink-0 gap-2 ${
           isDark
             ? "bg-[#0b0e15]/95 border-white/[0.07] backdrop-blur-md"
             : "bg-white border-slate-200"
@@ -1076,7 +1174,7 @@ export default function App() {
           </div>
 
           {/* Workspace Picker */}
-          <div className="relative min-w-0">
+          <div ref={projectMenuRef} className="relative min-w-0">
             <button
               type="button"
               onClick={() => setProjectMenuOpen((v) => !v)}
@@ -1092,80 +1190,144 @@ export default function App() {
             </button>
 
             {projectMenuOpen && (
-              <div
-                className={`absolute left-0 mt-2 w-72 rounded-2xl border shadow-2xl z-40 p-2 animate-scale-in ${
-                  isDark ? "bg-[#121723] border-white/10" : "bg-white border-slate-200"
-                }`}
-              >
-                <div className="px-2 pb-1.5 flex items-center justify-between">
-                  <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
-                    {user ? "Cloud Workspaces" : "Guest Workspaces"}
-                  </span>
-                  <span className="text-[10px] text-slate-500">{projects.length} total</span>
-                </div>
-                <input
-                  type="text"
-                  placeholder="Filter workspaces..."
-                  value={projectFilter}
-                  onChange={(e) => setProjectFilter(e.target.value)}
-                  className={`w-full mb-1.5 rounded-lg border px-2.5 py-1.5 text-xs focus:outline-none ${
-                    isDark ? "bg-[#07090e] border-white/10 text-white" : "bg-slate-50 border-slate-200"
+                <div
+                  className={`absolute left-0 mt-2 w-80 rounded-2xl border shadow-2xl z-40 p-2.5 animate-scale-in ${
+                    isDark ? "bg-[#121723] border-white/10" : "bg-white border-slate-200"
                   }`}
-                />
-                <div className="max-h-56 overflow-y-auto space-y-0.5">
-                  {filteredDropdownProjects.map((p) => (
-                    <div
-                      key={p.id}
-                      onClick={() => selectProject(p.id)}
-                      className={`group flex items-center justify-between rounded-xl px-2.5 py-2 text-xs cursor-pointer transition ${
-                        p.id === activeProject?.id
-                          ? "bg-indigo-500/20 text-indigo-300 font-medium"
-                          : isDark
-                          ? "hover:bg-white/[0.06] text-slate-300"
-                          : "hover:bg-slate-100 text-slate-700"
-                      }`}
-                    >
-                      <div className="flex items-center gap-2 min-w-0">
-                        <span
-                          className={`text-[9px] font-bold px-1.5 py-0.5 rounded-md ${
-                            p.language === "java"
-                              ? "bg-amber-500/15 text-amber-400"
-                              : "bg-cyan-500/15 text-cyan-400"
-                          }`}
-                        >
-                          {p.language === "java" ? "JAVA" : "PY"}
-                        </span>
-                        <span className="truncate">{p.name}</span>
+                >
+                  <input
+                    autoFocus
+                    type="text"
+                    placeholder="Search projects..."
+                    value={projectFilter}
+                    onChange={(e) => setProjectFilter(e.target.value)}
+                    className={`w-full mb-2 rounded-xl border px-3 py-1.5 text-xs focus:border-indigo-500 focus:outline-none ${
+                      isDark ? "bg-[#07090e] border-white/10 text-white" : "bg-slate-50 border-slate-200"
+                    }`}
+                  />
+
+                  <div className="max-h-72 overflow-y-auto space-y-2.5 pr-0.5">
+                    {user && (
+                      <div>
+                        <div className="px-2 pb-1 flex items-center justify-between">
+                          <span className="text-[10px] font-bold uppercase tracking-wider text-emerald-400">
+                            Cloud Projects
+                          </span>
+                          <span className="text-[10px] text-slate-500">{filteredDropdownProjects.length}</span>
+                        </div>
+                        <div className="space-y-0.5">
+                          {filteredDropdownProjects.map((p) => (
+                            <div
+                              key={p.id}
+                              onClick={() => selectProject(p.id)}
+                              className={`group flex items-center justify-between rounded-xl px-2.5 py-2 text-xs cursor-pointer transition ${
+                                p.id === activeProject?.id
+                                  ? "bg-indigo-500/20 text-indigo-200 font-medium"
+                                  : isDark
+                                  ? "hover:bg-white/[0.06] text-slate-300"
+                                  : "hover:bg-slate-100 text-slate-700"
+                              }`}
+                            >
+                              <div className="flex items-center gap-2 min-w-0">
+                                <span
+                                  className={`text-[9px] font-bold px-1.5 py-0.5 rounded-md ${
+                                    p.language === "java"
+                                      ? "bg-orange-500/15 text-orange-400"
+                                      : "bg-cyan-500/15 text-cyan-400"
+                                  }`}
+                                >
+                                  {p.language === "java" ? "JAVA" : "PY"}
+                                </span>
+                                <span className="truncate">{p.name}</span>
+                              </div>
+                              {projects.length > 1 && (
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    handleDeleteProject(p.id);
+                                  }}
+                                  className="opacity-0 group-hover:opacity-100 p-1 text-slate-400 hover:text-rose-400"
+                                >
+                                  <Trash2 className="h-3 w-3" />
+                                </button>
+                              )}
+                            </div>
+                          ))}
+                        </div>
                       </div>
-                      {projects.length > 1 && (
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            handleDeleteProject(p.id);
-                          }}
-                          className="opacity-0 group-hover:opacity-100 p-1 text-slate-400 hover:text-rose-400"
-                        >
-                          <Trash2 className="h-3 w-3" />
-                        </button>
-                      )}
+                    )}
+
+                    <div>
+                      <div className="px-2 pb-1 flex items-center justify-between">
+                        <span className="text-[10px] font-bold uppercase tracking-wider text-amber-400">
+                          Guest Workspaces (Local)
+                        </span>
+                        <span className="text-[10px] text-slate-500">{guestListForPopup.length}</span>
+                      </div>
+                      <div className="space-y-0.5">
+                        {guestListForPopup.map((gp) => (
+                          <div
+                            key={gp.id}
+                            onClick={() => (!user ? selectProject(gp.id) : handleImportSingleGuest(gp))}
+                            className={`group flex items-center justify-between rounded-xl px-2.5 py-2 text-xs cursor-pointer transition ${
+                              !user && gp.id === activeProject?.id
+                                ? "bg-indigo-500/20 text-indigo-200 font-medium"
+                                : isDark
+                                ? "hover:bg-white/[0.06] text-slate-300"
+                                : "hover:bg-slate-100 text-slate-700"
+                            }`}
+                          >
+                            <div className="flex items-center gap-2 min-w-0">
+                              <span
+                                className={`text-[9px] font-bold px-1.5 py-0.5 rounded-md ${
+                                  gp.language === "java"
+                                    ? "bg-orange-500/15 text-orange-400"
+                                    : "bg-cyan-500/15 text-cyan-400"
+                                }`}
+                              >
+                                {gp.language === "java" ? "JAVA" : "PY"}
+                              </span>
+                              <span className="truncate">{gp.name}</span>
+                            </div>
+                            {user ? (
+                              <span className="text-[10px] font-semibold text-indigo-400 group-hover:text-indigo-300 shrink-0">
+                                Import →
+                              </span>
+                            ) : (
+                              projects.length > 1 && (
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    handleDeleteProject(gp.id);
+                                  }}
+                                  className="opacity-0 group-hover:opacity-100 p-1 text-slate-400 hover:text-rose-400"
+                                >
+                                  <Trash2 className="h-3 w-3" />
+                                </button>
+                              )
+                            )}
+                          </div>
+                        ))}
+                      </div>
                     </div>
-                  ))}
+                  </div>
+
+                  <div className="mt-2 pt-2 border-t border-white/[0.08]">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setProjectMenuOpen(false);
+                        setNewProjModal(true);
+                      }}
+                      className="w-full flex items-center gap-1.5 rounded-xl px-2.5 py-2 text-xs font-semibold text-indigo-400 hover:bg-indigo-500/15 transition"
+                    >
+                      <Plus className="h-3.5 w-3.5" />
+                      New Project Workspace
+                    </button>
+                  </div>
                 </div>
-                <div className="mt-1.5 pt-1.5 border-t border-white/[0.08]">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setProjectMenuOpen(false);
-                      setNewProjModal(true);
-                    }}
-                    className="w-full flex items-center gap-1.5 rounded-xl px-2.5 py-2 text-xs font-semibold text-indigo-400 hover:bg-indigo-500/15 transition"
-                  >
-                    <Plus className="h-3.5 w-3.5" />
-                    New Project Workspace
-                  </button>
-                </div>
-              </div>
             )}
           </div>
 
@@ -1311,15 +1473,15 @@ export default function App() {
           </button>
 
           {user ? (
-            <div className="relative flex items-center gap-1.5">
+            <div ref={profileMenuRef} className="relative flex items-center gap-1.5">
               <button
                 type="button"
                 onClick={handleSaveGuestToCloud}
                 title="Import local guest workspaces into your cloud account"
-                className="hidden 2xl:inline-flex items-center gap-1 rounded-xl border border-white/10 bg-white/[0.03] hover:bg-white/[0.08] px-2.5 py-1.5 text-xs text-slate-300 transition"
+                className="hidden lg:inline-flex items-center gap-1 rounded-xl border border-white/10 bg-white/[0.03] hover:bg-white/[0.08] px-2.5 py-1.5 text-xs text-slate-300 transition"
               >
                 <CloudUpload className="h-3.5 w-3.5 text-indigo-400" />
-                Import Guest
+                <span className="hidden xl:inline">Import Guest</span>
               </button>
 
               <button
@@ -1339,11 +1501,11 @@ export default function App() {
               </button>
 
               {profileMenuOpen && (
-                <div
-                  className={`absolute right-0 top-full mt-2 w-60 rounded-2xl border shadow-2xl z-50 p-2 text-xs animate-scale-in ${
-                    isDark ? "bg-[#121723] border-white/10 text-slate-200" : "bg-white border-slate-200 text-slate-800"
-                  }`}
-                >
+                  <div
+                    className={`absolute right-0 top-full mt-2 w-60 rounded-2xl border shadow-2xl z-50 p-2 text-xs animate-scale-in ${
+                      isDark ? "bg-[#121723] border-white/10 text-slate-200" : "bg-white border-slate-200 text-slate-800"
+                    }`}
+                  >
                   <div className="flex items-center gap-2.5 px-2.5 py-2 border-b border-white/[0.08] mb-1.5">
                     <Avatar name={user.name} src={user.avatar_url} size="md" />
                     <div className="min-w-0">
@@ -1380,7 +1542,7 @@ export default function App() {
                     <LogOut className="h-3.5 w-3.5" />
                     <span>Logout</span>
                   </button>
-                </div>
+                  </div>
               )}
             </div>
           ) : (
@@ -1462,7 +1624,7 @@ export default function App() {
           />
         )}
 
-        {/* Center Monaco Editor */}
+        {/* Center Monaco Editor (+ Bottom Console when docked bottom) */}
         <div
           className={`${
             mobilePane === "editor" ? "flex" : "hidden"
@@ -1506,7 +1668,29 @@ export default function App() {
               );
             })}
             <div className="ml-auto px-3 text-[11px] text-slate-500 shrink-0 hidden sm:flex items-center gap-2">
-              <span>Run target:</span>
+              <button
+                type="button"
+                onClick={() => setWordWrap((w) => !w)}
+                title={wordWrap ? "Disable word wrap" : "Enable word wrap"}
+                className={`p-1 rounded-md transition ${
+                  wordWrap
+                    ? "bg-indigo-500/20 text-indigo-300"
+                    : "text-slate-400 hover:text-white hover:bg-white/[0.06]"
+                }`}
+              >
+                <WrapText className="h-3.5 w-3.5" />
+              </button>
+              {consoleCollapsed && (
+                <button
+                  type="button"
+                  onClick={() => setConsoleCollapsed(false)}
+                  className="hidden md:inline-flex items-center gap-1 rounded-md border border-white/10 bg-white/[0.04] hover:bg-white/[0.08] px-2 py-0.5 text-[10px] font-medium text-slate-200"
+                >
+                  <Terminal className="h-3 w-3 text-emerald-400" />
+                  Show Console
+                </button>
+              )}
+              <span className="hidden lg:inline">Run target:</span>
               <span className="rounded-md bg-emerald-500/10 border border-emerald-500/20 px-2 py-0.5 text-emerald-400 font-mono text-[10px]">
                 {runTarget.entryFile}
               </span>
@@ -1530,6 +1714,10 @@ export default function App() {
                   minimap: { enabled: false },
                   automaticLayout: true,
                   tabSize: 4,
+                  wordWrap: wordWrap ? "on" : "off",
+                  quickSuggestions: { other: true, comments: false, strings: true },
+                  suggestOnTriggerCharacters: true,
+                  parameterHints: { enabled: true },
                   scrollBeyondLastLine: false,
                   padding: { top: 14 },
                   smoothScrolling: true,
@@ -1543,39 +1731,85 @@ export default function App() {
               </div>
             )}
           </div>
-        </div>
 
-        <div
-          onMouseDown={startResizeRight}
-          className="hidden md:block w-1 cursor-col-resize bg-transparent hover:bg-indigo-500/60 transition shrink-0"
-        />
+          {/* Bottom-Docked Console (Desktop) */}
+          {consoleDock === "bottom" && !consoleCollapsed && (
+            <>
+              <div
+                onMouseDown={startResizeBottom}
+                className="hidden md:block h-1 cursor-row-resize bg-transparent hover:bg-indigo-500/60 transition shrink-0"
+              />
+              <div style={{ height: bottomHeight }} className="hidden md:flex shrink-0 w-full">
+                <div className="w-full h-full">
+                  <ConsolePanel
+                    chunks={consoleChunks}
+                    runState={runState}
+                    exitInfo={exitInfo}
+                    stdinPreset={stdinPreset}
+                    notes={activeProject?.notes || ""}
+                    dock="bottom"
+                    onToggleDock={() => setConsoleDock("right")}
+                    onCollapse={() => setConsoleCollapsed(true)}
+                    onStop={handleStop}
+                    onChangeStdinPreset={setStdinPreset}
+                    onChangeNotes={handleNotesChange}
+                    onSendInteractiveInput={handleSendInteractiveInput}
+                    onSendEof={handleSendEof}
+                    onClearConsole={() => {
+                      setConsoleChunks([]);
+                      setExitInfo(null);
+                    }}
+                    isDark={isDark}
+                  />
+                </div>
+              </div>
+            </>
+          )}
+        </div>
 
         {/* Right Console / Stdin / Notes */}
-        <div
-          style={{ "--right-w": `${rightWidth}px` } as React.CSSProperties}
-          className={`${
-            mobilePane === "console" ? "flex w-full" : "hidden"
-          } md:flex md:w-[var(--right-w)] md:shrink-0 h-full`}
-        >
-          <div className="w-full h-full">
-            <ConsolePanel
-              chunks={consoleChunks}
-              runState={runState}
-              exitInfo={exitInfo}
-              stdinPreset={stdinPreset}
-              notes={activeProject?.notes || ""}
-              onChangeStdinPreset={setStdinPreset}
-              onChangeNotes={handleNotesChange}
-              onSendInteractiveInput={handleSendInteractiveInput}
-              onSendEof={handleSendEof}
-              onClearConsole={() => {
-                setConsoleChunks([]);
-                setExitInfo(null);
-              }}
-              isDark={isDark}
-            />
+        {(consoleDock === "right" && !consoleCollapsed) && (
+          <div
+            onMouseDown={startResizeRight}
+            className="hidden md:block w-1 cursor-col-resize bg-transparent hover:bg-indigo-500/60 transition shrink-0"
+          />
+        )}
+
+        {(!consoleCollapsed || mobilePane === "console") && (
+          <div
+            style={{ "--right-w": `${rightWidth}px` } as React.CSSProperties}
+            className={`${
+              mobilePane === "console"
+                ? "flex w-full"
+                : consoleDock === "right" && !consoleCollapsed
+                ? "hidden md:flex md:w-[var(--right-w)] md:shrink-0"
+                : "hidden"
+            } h-full`}
+          >
+            <div className="w-full h-full">
+              <ConsolePanel
+                chunks={consoleChunks}
+                runState={runState}
+                exitInfo={exitInfo}
+                stdinPreset={stdinPreset}
+                notes={activeProject?.notes || ""}
+                dock="right"
+                onToggleDock={() => setConsoleDock("bottom")}
+                onCollapse={() => setConsoleCollapsed(true)}
+                onStop={handleStop}
+                onChangeStdinPreset={setStdinPreset}
+                onChangeNotes={handleNotesChange}
+                onSendInteractiveInput={handleSendInteractiveInput}
+                onSendEof={handleSendEof}
+                onClearConsole={() => {
+                  setConsoleChunks([]);
+                  setExitInfo(null);
+                }}
+                isDark={isDark}
+              />
+            </div>
           </div>
-        </div>
+        )}
       </div>
 
       {/* Auth Experience */}

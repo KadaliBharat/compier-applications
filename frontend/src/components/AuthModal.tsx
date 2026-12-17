@@ -308,6 +308,12 @@ export const AuthModal: React.FC<AuthModalProps> = ({
             </>
           )}
 
+          {mode === "forgot" && !providers.smtp_configured && !error && (
+            <div className="mb-4 rounded-xl border border-amber-500/35 bg-amber-500/10 px-3.5 py-2.5 text-xs text-amber-200">
+              Email delivery (SMTP) is not configured on this server yet. Contact the administrator to configure Amazon SES or SMTP settings.
+            </div>
+          )}
+
           {error && (
             <div className="mb-4 rounded-xl border border-rose-500/35 bg-rose-500/10 px-3.5 py-2.5 text-xs text-rose-300">
               {error}
