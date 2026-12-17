@@ -33,6 +33,17 @@ from .storage import build_user_prefix, get_storage_backend
 router = APIRouter(prefix="/api/profile", tags=["profile"])
 
 USERNAME_RE = re.compile(r"^[a-zA-Z0-9_]{2,40}$")
+
+
+def _natural_tokens(text: str) -> tuple[tuple[int, object], ...]:
+    parts = re.split(r"(\d+)", text.lower())
+    return tuple((0, int(p)) if p.isdigit() else (1, p) for p in parts if p)
+
+
+def _natural_path_key(path: str) -> tuple[tuple[tuple[int, object], ...], ...]:
+    if not path:
+        return ()
+    return tuple(_natural_tokens(seg) for seg in path.split("/") if seg)
 _IST_FALLBACK = timezone(timedelta(hours=5, minutes=30), name="Asia/Kolkata")
 
 
@@ -306,6 +317,15 @@ def get_dashboard(
                     updated_at=n.updated_at,
                 )
             )
+
+    saved_folders.sort(key=lambda d: (d.project_name.lower(), _natural_path_key(d.path)))
+    saved_files.sort(
+        key=lambda f: (
+            f.project_name.lower(),
+            _natural_path_key(f.folder_path),
+            _natural_tokens(f.name),
+        )
+    )
 
     summaries: list[ProjectSummaryOut] = []
     total_files = 0

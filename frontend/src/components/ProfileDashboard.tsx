@@ -73,6 +73,19 @@ function formatBytes(bytes: number): string {
   return `${(bytes / 1024).toFixed(1)} KB`;
 }
 
+const naturalCollator = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" });
+
+function comparePathHierarchy(pathA: string, pathB: string): number {
+  const segsA = pathA ? pathA.split("/").filter(Boolean) : [];
+  const segsB = pathB ? pathB.split("/").filter(Boolean) : [];
+  const len = Math.min(segsA.length, segsB.length);
+  for (let i = 0; i < len; i += 1) {
+    const cmp = naturalCollator.compare(segsA[i], segsB[i]);
+    if (cmp !== 0) return cmp;
+  }
+  return segsA.length - segsB.length;
+}
+
 export const ProfileDashboard: React.FC<ProfileDashboardProps> = ({
   initialTab = "overview",
   currentUser,
@@ -114,6 +127,7 @@ export const ProfileDashboard: React.FC<ProfileDashboardProps> = ({
   const [filesSubTab, setFilesSubTab] = useState<"files" | "folders">("files");
   const [filesSearch, setFilesSearch] = useState("");
   const [filesProjectFilter, setFilesProjectFilter] = useState<string>("all");
+  const [filesSortBy, setFilesSortBy] = useState<"hierarchy" | "name" | "updated">("hierarchy");
 
   // Modals
   const [newProjOpen, setNewProjOpen] = useState(false);
@@ -203,7 +217,7 @@ export const ProfileDashboard: React.FC<ProfileDashboardProps> = ({
   const filteredFiles = useMemo(() => {
     if (!data) return [];
     const q = filesSearch.trim().toLowerCase();
-    return data.saved_files.filter(
+    const list = data.saved_files.filter(
       (f) =>
         (filesProjectFilter === "all" || f.project_id === filesProjectFilter) &&
         (!q ||
@@ -211,12 +225,27 @@ export const ProfileDashboard: React.FC<ProfileDashboardProps> = ({
           f.path.toLowerCase().includes(q) ||
           f.project_name.toLowerCase().includes(q))
     );
-  }, [data, filesSearch, filesProjectFilter]);
+    return [...list].sort((a, b) => {
+      if (filesSortBy === "updated") {
+        const diff = new Date(b.updated_at).getTime() - new Date(a.updated_at).getTime();
+        if (diff !== 0) return diff;
+      }
+      if (filesSortBy === "name") {
+        const nCmp = naturalCollator.compare(a.name, b.name);
+        if (nCmp !== 0) return nCmp;
+      }
+      const pCmp = naturalCollator.compare(a.project_name, b.project_name);
+      if (pCmp !== 0) return pCmp;
+      const dirCmp = comparePathHierarchy(a.folder_path, b.folder_path);
+      if (dirCmp !== 0) return dirCmp;
+      return naturalCollator.compare(a.name, b.name);
+    });
+  }, [data, filesSearch, filesProjectFilter, filesSortBy]);
 
   const filteredFolders = useMemo(() => {
     if (!data) return [];
     const q = filesSearch.trim().toLowerCase();
-    return data.saved_folders.filter(
+    const list = data.saved_folders.filter(
       (d) =>
         (filesProjectFilter === "all" || d.project_id === filesProjectFilter) &&
         (!q ||
@@ -224,7 +253,20 @@ export const ProfileDashboard: React.FC<ProfileDashboardProps> = ({
           d.path.toLowerCase().includes(q) ||
           d.project_name.toLowerCase().includes(q))
     );
-  }, [data, filesSearch, filesProjectFilter]);
+    return [...list].sort((a, b) => {
+      if (filesSortBy === "updated") {
+        const diff = new Date(b.updated_at).getTime() - new Date(a.updated_at).getTime();
+        if (diff !== 0) return diff;
+      }
+      if (filesSortBy === "name") {
+        const nCmp = naturalCollator.compare(a.name, b.name);
+        if (nCmp !== 0) return nCmp;
+      }
+      const pCmp = naturalCollator.compare(a.project_name, b.project_name);
+      if (pCmp !== 0) return pCmp;
+      return comparePathHierarchy(a.path, b.path);
+    });
+  }, [data, filesSearch, filesProjectFilter, filesSortBy]);
 
   const handleSaveProfile = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -974,6 +1016,15 @@ export const ProfileDashboard: React.FC<ProfileDashboardProps> = ({
                         </option>
                       ))}
                     </select>
+                    <select
+                      value={filesSortBy}
+                      onChange={(e) => setFilesSortBy(e.target.value as "hierarchy" | "name" | "updated")}
+                      className="rounded-xl border border-white/10 bg-[#0f131d] px-3 py-2 text-xs text-slate-200 focus:outline-none"
+                    >
+                      <option value="hierarchy">Folder Order (A–Z)</option>
+                      <option value="name">Name (A–Z)</option>
+                      <option value="updated">Recently Modified</option>
+                    </select>
                   </div>
 
                   {filesSubTab === "files" ? (
@@ -993,21 +1044,21 @@ export const ProfileDashboard: React.FC<ProfileDashboardProps> = ({
                           <tbody className="divide-y divide-white/[0.06]">
                             {filteredFiles.map((f) => (
                               <tr key={f.id} className="hover:bg-white/[0.02] transition">
-                                <td className="px-4 py-3 font-medium text-white">
+                                <td className="px-4 py-3 font-medium text-white whitespace-nowrap">
                                   <div className="flex items-center gap-2">
                                     <FileCode2 className="h-3.5 w-3.5 text-emerald-400 shrink-0" />
                                     <span>{f.name}</span>
-                                    <span className="text-[10px] text-slate-500 font-normal">
+                                    <span className="text-[10px] text-slate-500 font-normal shrink-0">
                                       ({formatBytes(f.size_bytes)})
                                     </span>
                                   </div>
                                 </td>
-                                <td className="px-4 py-3">
+                                <td className="px-4 py-3 whitespace-nowrap">
                                   <Badge tone={f.file_type === "JAVA" ? "amber" : f.file_type === "PY" ? "cyan" : "slate"}>
                                     {f.file_type}
                                   </Badge>
                                 </td>
-                                <td className="px-4 py-3 text-slate-200">{f.project_name}</td>
+                                <td className="px-4 py-3 text-slate-200 whitespace-nowrap">{f.project_name}</td>
                                 <td className="px-4 py-3 font-mono text-[11px] text-slate-400">
                                   {f.folder_path ? `${f.folder_path}/` : "Project root (/)"}
                                 </td>
@@ -1046,16 +1097,24 @@ export const ProfileDashboard: React.FC<ProfileDashboardProps> = ({
                             </tr>
                           </thead>
                           <tbody className="divide-y divide-white/[0.06]">
-                            {filteredFolders.map((d) => (
-                              <tr key={d.id} className="hover:bg-white/[0.02] transition">
-                                <td className="px-4 py-3 font-medium text-white">
-                                  <div className="flex items-center gap-2">
-                                    <Folder className="h-3.5 w-3.5 text-violet-400 shrink-0" />
-                                    <span>{d.name}</span>
-                                  </div>
-                                </td>
-                                <td className="px-4 py-3 font-mono text-[11px] text-slate-400">{d.path}/</td>
-                                <td className="px-4 py-3 text-slate-200">
+                            {filteredFolders.map((d) => {
+                              const depth = Math.min(4, Math.max(0, d.path.split("/").filter(Boolean).length - 1));
+                              return (
+                                <tr key={d.id} className="hover:bg-white/[0.02] transition">
+                                  <td className="px-4 py-3 font-medium text-white whitespace-nowrap">
+                                    <div
+                                      className="flex items-center gap-2"
+                                      style={filesSortBy === "hierarchy" && depth > 0 ? { paddingLeft: `${depth * 18}px` } : undefined}
+                                    >
+                                      {filesSortBy === "hierarchy" && depth > 0 && (
+                                        <span className="text-slate-600 select-none font-mono text-[11px]">└</span>
+                                      )}
+                                      <Folder className="h-3.5 w-3.5 text-violet-400 shrink-0" />
+                                      <span>{d.name}</span>
+                                    </div>
+                                  </td>
+                                  <td className="px-4 py-3 font-mono text-[11px] text-slate-400">{d.path}/</td>
+                                  <td className="px-4 py-3 text-slate-200 whitespace-nowrap">
                                   <span className="mr-2">{d.project_name}</span>
                                   <Badge tone={d.project_language === "java" ? "amber" : "cyan"}>
                                     {d.project_language.toUpperCase()}
@@ -1070,7 +1129,8 @@ export const ProfileDashboard: React.FC<ProfileDashboardProps> = ({
                                   </Button>
                                 </td>
                               </tr>
-                            ))}
+                              );
+                            })}
                             {filteredFolders.length === 0 && (
                               <tr>
                                 <td colSpan={5} className="px-4 py-10 text-center text-slate-500">
