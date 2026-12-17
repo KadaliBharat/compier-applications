@@ -5,6 +5,7 @@ import {
   ChevronRight,
   Download,
   FileCode2,
+  FileJson,
   FilePlus,
   FileText,
   Folder,
@@ -82,14 +83,26 @@ function buildTree(nodes: FileNode[]): TreeItem[] {
 }
 
 function getFileBadge(name: string) {
-  if (name.endsWith(".java")) {
-    return <span className="text-[10px] font-bold text-orange-400 w-4 text-center">J</span>;
+  const lower = name.toLowerCase();
+  if (lower.endsWith(".java")) {
+    return (
+      <span className="inline-flex h-4 w-4 items-center justify-center rounded bg-amber-500/15 text-[9px] font-bold text-amber-400 shrink-0">
+        J
+      </span>
+    );
   }
-  if (name.endsWith(".py")) {
-    return <span className="text-[10px] font-bold text-sky-400 w-4 text-center">Py</span>;
+  if (lower.endsWith(".py")) {
+    return (
+      <span className="inline-flex h-4 w-4 items-center justify-center rounded bg-cyan-500/15 text-[9px] font-bold text-cyan-400 shrink-0">
+        Py
+      </span>
+    );
   }
-  if (name.endsWith(".json") || name.endsWith(".xml")) {
-    return <FileCode2 className="h-3.5 w-3.5 text-amber-400 shrink-0" />;
+  if (lower.endsWith(".json")) {
+    return <FileJson className="h-3.5 w-3.5 text-amber-300 shrink-0" />;
+  }
+  if (lower.endsWith(".md")) {
+    return <FileCode2 className="h-3.5 w-3.5 text-violet-400 shrink-0" />;
   }
   return <FileText className="h-3.5 w-3.5 text-slate-400 shrink-0" />;
 }
@@ -277,13 +290,13 @@ export const FileTree: React.FC<FileTreeProps> = ({
     if (!creating || creating.parentPath !== parentPath) return null;
     return (
       <div
-        style={{ paddingLeft: `${depth * 14 + 10}px` }}
+        style={{ paddingLeft: `${depth * 13 + 12}px` }}
         className="flex items-center gap-1.5 py-1 pr-2"
       >
         {creating.isFolder ? (
-          <Folder className="h-3.5 w-3.5 text-blue-400 shrink-0" />
+          <Folder className="h-3.5 w-3.5 text-indigo-400 shrink-0" />
         ) : (
-          <FileCode2 className="h-3.5 w-3.5 text-emerald-400 shrink-0" />
+          <FileCode2 className="h-3.5 w-3.5 text-cyan-400 shrink-0" />
         )}
         <input
           autoFocus
@@ -294,11 +307,11 @@ export const FileTree: React.FC<FileTreeProps> = ({
             if (e.key === "Escape") setCreating(null);
           }}
           onBlur={submitCreate}
-          placeholder={creating.isFolder ? "folder_name" : "FileName.java / app.py"}
-          className={`w-full rounded px-1.5 py-0.5 text-xs border focus:outline-none ${
+          placeholder={creating.isFolder ? "folder_name" : "Main.java / app.py"}
+          className={`w-full rounded-md px-2 py-0.5 text-xs border focus:outline-none ${
             isDark
-              ? "bg-slate-900 border-blue-500 text-white"
-              : "bg-white border-blue-500 text-slate-900"
+              ? "bg-[#07090e] border-indigo-500 text-white"
+              : "bg-white border-indigo-500 text-slate-900"
           }`}
         />
       </div>
@@ -315,7 +328,7 @@ export const FileTree: React.FC<FileTreeProps> = ({
       return (
         <div key={node.id}>
           <div
-            style={{ paddingLeft: `${depth * 14 + 8}px` }}
+            style={{ paddingLeft: `${depth * 13 + 10}px` }}
             onContextMenu={(e) => {
               e.preventDefault();
               e.stopPropagation();
@@ -327,33 +340,33 @@ export const FileTree: React.FC<FileTreeProps> = ({
               if (node.is_folder) toggleFolder(node.path);
               else onSelectFile(node.path);
             }}
-            className={`group flex items-center justify-between pr-2 py-1.5 text-xs cursor-pointer rounded-md mx-1 transition ${
+            className={`group flex items-center justify-between pr-2 py-1.5 text-xs cursor-pointer rounded-lg mx-1.5 transition-all duration-100 ${
               isActive
                 ? isDark
-                  ? "bg-blue-600/25 text-blue-300 font-medium"
-                  : "bg-blue-100 text-blue-800 font-medium"
+                  ? "bg-indigo-500/15 text-indigo-200 font-medium border-l-2 border-indigo-400"
+                  : "bg-indigo-50 text-indigo-700 font-medium border-l-2 border-indigo-500"
                 : isDark
-                ? "text-slate-300 hover:bg-slate-800/70"
-                : "text-slate-700 hover:bg-slate-200/70"
+                ? "text-slate-300 hover:bg-white/[0.05] hover:text-white border-l-2 border-transparent"
+                : "text-slate-700 hover:bg-slate-200/70 border-l-2 border-transparent"
             }`}
           >
             <div className="flex items-center gap-1.5 min-w-0 flex-1">
               {node.is_folder ? (
                 <>
                   {isOpen ? (
-                    <ChevronDown className="h-3.5 w-3.5 text-slate-500 shrink-0" />
+                    <ChevronDown className="h-3.5 w-3.5 text-slate-500 shrink-0 transition-transform" />
                   ) : (
-                    <ChevronRight className="h-3.5 w-3.5 text-slate-500 shrink-0" />
+                    <ChevronRight className="h-3.5 w-3.5 text-slate-500 shrink-0 transition-transform" />
                   )}
                   {isOpen ? (
-                    <FolderOpen className="h-3.5 w-3.5 text-amber-400 shrink-0" />
+                    <FolderOpen className="h-3.5 w-3.5 text-indigo-400 shrink-0" />
                   ) : (
-                    <Folder className="h-3.5 w-3.5 text-amber-400 shrink-0" />
+                    <Folder className="h-3.5 w-3.5 text-indigo-400/80 shrink-0" />
                   )}
                 </>
               ) : (
                 <>
-                  <span className="w-3.5 shrink-0" />
+                  <span className="w-3 shrink-0" />
                   {getFileBadge(node.name)}
                 </>
               )}
@@ -369,10 +382,10 @@ export const FileTree: React.FC<FileTreeProps> = ({
                     if (e.key === "Escape") setRenamingId(null);
                   }}
                   onBlur={() => submitRename(node)}
-                  className={`w-full rounded px-1 py-0.5 text-xs border focus:outline-none ${
+                  className={`w-full rounded px-1.5 py-0.5 text-xs border focus:outline-none ${
                     isDark
-                      ? "bg-slate-900 border-blue-500 text-white"
-                      : "bg-white border-blue-500 text-slate-900"
+                      ? "bg-[#07090e] border-indigo-500 text-white"
+                      : "bg-white border-indigo-500 text-slate-900"
                   }`}
                 />
               ) : (
@@ -381,8 +394,8 @@ export const FileTree: React.FC<FileTreeProps> = ({
 
               {isEntry && (
                 <span
-                  title="Entry file run by the Run button"
-                  className="ml-1 rounded bg-emerald-500/20 px-1 py-0.2 text-[9px] font-semibold uppercase text-emerald-400 shrink-0"
+                  title="Default entry file"
+                  className="ml-1 rounded-full bg-emerald-500/15 border border-emerald-500/30 px-1.5 py-0 text-[9px] font-semibold uppercase text-emerald-400 shrink-0"
                 >
                   main
                 </span>
@@ -400,7 +413,7 @@ export const FileTree: React.FC<FileTreeProps> = ({
                       type="button"
                       title="New file in folder"
                       onClick={() => startCreate(node.path, false)}
-                      className="p-0.5 rounded hover:bg-slate-700/60 text-slate-400 hover:text-white"
+                      className="p-0.5 rounded hover:bg-white/10 text-slate-400 hover:text-white"
                     >
                       <FilePlus className="h-3.5 w-3.5" />
                     </button>
@@ -408,7 +421,7 @@ export const FileTree: React.FC<FileTreeProps> = ({
                       type="button"
                       title="New subfolder"
                       onClick={() => startCreate(node.path, true)}
-                      className="p-0.5 rounded hover:bg-slate-700/60 text-slate-400 hover:text-white"
+                      className="p-0.5 rounded hover:bg-white/10 text-slate-400 hover:text-white"
                     >
                       <FolderPlus className="h-3.5 w-3.5" />
                     </button>
@@ -417,9 +430,9 @@ export const FileTree: React.FC<FileTreeProps> = ({
                 {!node.is_folder && isRunnable && !isEntry && (
                   <button
                     type="button"
-                    title="Set as entry file to run"
+                    title="Set as main entry file"
                     onClick={() => onSetEntryFile(node.path)}
-                    className="p-0.5 rounded hover:bg-slate-700/60 text-slate-400 hover:text-emerald-400"
+                    className="p-0.5 rounded hover:bg-white/10 text-slate-400 hover:text-emerald-400"
                   >
                     <PlayCircle className="h-3.5 w-3.5" />
                   </button>
@@ -428,7 +441,7 @@ export const FileTree: React.FC<FileTreeProps> = ({
                   type="button"
                   title="Rename"
                   onClick={() => startRename(node)}
-                  className="p-0.5 rounded hover:bg-slate-700/60 text-slate-400 hover:text-white"
+                  className="p-0.5 rounded hover:bg-white/10 text-slate-400 hover:text-white"
                 >
                   <Pencil className="h-3 w-3" />
                 </button>
@@ -436,7 +449,7 @@ export const FileTree: React.FC<FileTreeProps> = ({
                   type="button"
                   title="Delete"
                   onClick={() => setConfirmDeleteNode(node)}
-                  className="p-0.5 rounded hover:bg-red-500/20 text-slate-400 hover:text-red-400"
+                  className="p-0.5 rounded hover:bg-rose-500/20 text-slate-400 hover:text-rose-400"
                 >
                   <Trash2 className="h-3 w-3" />
                 </button>
@@ -445,9 +458,9 @@ export const FileTree: React.FC<FileTreeProps> = ({
           </div>
 
           {node.is_folder && isOpen && (
-            <div>
-              {renderInlineCreate(node.path, depth + 1)}
-              {renderItems(children, depth + 1)}
+            <div className={isDark ? "border-l border-white/[0.05] ml-4" : "border-l border-slate-200 ml-4"}>
+              {renderInlineCreate(node.path, depth)}
+              {renderItems(children, depth)}
             </div>
           )}
         </div>
@@ -463,91 +476,46 @@ export const FileTree: React.FC<FileTreeProps> = ({
       }}
       onDragLeave={() => setIsDragOver(false)}
       onDrop={handleDrop}
-      className={`flex flex-col h-full select-none border-r transition ${
+      className={`flex flex-col h-full select-none border-r transition-colors ${
         isDragOver
-          ? "ring-2 ring-inset ring-blue-500 bg-blue-500/10"
+          ? "ring-2 ring-inset ring-indigo-500 bg-indigo-500/10"
           : isDark
-          ? "bg-[#0d1323] border-slate-800"
+          ? "bg-[#0b0e15] border-white/[0.07]"
           : "bg-slate-50 border-slate-200"
       }`}
     >
       {/* Explorer Header */}
       <div
         className={`flex items-center justify-between px-3 py-2.5 border-b ${
-          isDark ? "border-slate-800" : "border-slate-200"
+          isDark ? "border-white/[0.07]" : "border-slate-200"
         }`}
       >
-        <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+        <span className="text-[10px] font-bold uppercase tracking-[0.14em] text-slate-400">
           Files
         </span>
         <div className="flex items-center gap-0.5">
-          <button
-            type="button"
-            title="New File"
-            onClick={() => startCreate("", false)}
-            className={`p-1 rounded transition ${
-              isDark
-                ? "text-slate-400 hover:bg-slate-800 hover:text-white"
-                : "text-slate-600 hover:bg-slate-200"
-            }`}
-          >
-            <FilePlus className="h-3.5 w-3.5" />
-          </button>
-          <button
-            type="button"
-            title="New Folder"
-            onClick={() => startCreate("", true)}
-            className={`p-1 rounded transition ${
-              isDark
-                ? "text-slate-400 hover:bg-slate-800 hover:text-white"
-                : "text-slate-600 hover:bg-slate-200"
-            }`}
-          >
-            <FolderPlus className="h-3.5 w-3.5" />
-          </button>
-          <button
-            type="button"
-            title="Upload Files or .zip"
-            onClick={() => uploadInputRef.current?.click()}
-            className={`p-1 rounded transition ${
-              isDark
-                ? "text-slate-400 hover:bg-slate-800 hover:text-white"
-                : "text-slate-600 hover:bg-slate-200"
-            }`}
-          >
-            <Upload className="h-3.5 w-3.5" />
-          </button>
-          <button
-            type="button"
-            title="Upload Entire Folder (preserves subfolders)"
-            onClick={() => folderInputRef.current?.click()}
-            className={`p-1 rounded transition ${
-              isDark
-                ? "text-slate-400 hover:bg-slate-800 hover:text-blue-400"
-                : "text-slate-600 hover:bg-slate-200"
-            }`}
-          >
-            <FolderUp className="h-3.5 w-3.5" />
-          </button>
-          <button
-            type="button"
-            title="Download Project ZIP"
-            onClick={onDownloadZip}
-            className={`p-1 rounded transition ${
-              isDark
-                ? "text-slate-400 hover:bg-slate-800 hover:text-white"
-                : "text-slate-600 hover:bg-slate-200"
-            }`}
-          >
-            <Download className="h-3.5 w-3.5" />
-          </button>
-          <input
-            ref={uploadInputRef}
-            type="file"
-            multiple
-            className="hidden"
-            onChange={handleUploadFiles}
-          />
+          {[
+            { title: "New File", icon: <FilePlus className="h-3.5 w-3.5" />, onClick: () => startCreate("", false) },
+            { title: "New Folder", icon: <FolderPlus className="h-3.5 w-3.5" />, onClick: () => startCreate("", true) },
+            { title: "Upload Files or .zip", icon: <Upload className="h-3.5 w-3.5" />, onClick: () => uploadInputRef.current?.click() },
+            { title: "Upload Folder", icon: <FolderUp className="h-3.5 w-3.5" />, onClick: () => folderInputRef.current?.click() },
+            { title: "Download Project ZIP", icon: <Download className="h-3.5 w-3.5" />, onClick: onDownloadZip },
+          ].map((btn) => (
+            <button
+              key={btn.title}
+              type="button"
+              title={btn.title}
+              onClick={btn.onClick}
+              className={`p-1.5 rounded-lg transition ${
+                isDark
+                  ? "text-slate-400 hover:bg-white/[0.08] hover:text-white"
+                  : "text-slate-600 hover:bg-slate-200"
+              }`}
+            >
+              {btn.icon}
+            </button>
+          ))}
+          <input ref={uploadInputRef} type="file" multiple className="hidden" onChange={handleUploadFiles} />
           <input
             ref={folderInputRef}
             type="file"
@@ -563,13 +531,18 @@ export const FileTree: React.FC<FileTreeProps> = ({
       <div className="flex-1 overflow-y-auto py-1.5">
         {renderInlineCreate("", 0)}
         {tree.length === 0 && !creating ? (
-          <div className="px-4 py-6 text-center text-xs text-slate-500 space-y-3">
-            <p>No files yet. Drag &amp; drop a folder here, or use the buttons below:</p>
+          <div className="px-4 py-8 text-center text-xs text-slate-500 space-y-3">
+            <div className="mx-auto flex h-10 w-10 items-center justify-center rounded-2xl bg-indigo-500/10 border border-indigo-500/20 text-indigo-400">
+              <FolderUp className="h-5 w-5" />
+            </div>
+            <p className="leading-relaxed">
+              Workspace is empty. Drop a folder here or upload your files:
+            </p>
             <div className="flex flex-col gap-1.5">
               <button
                 type="button"
                 onClick={() => folderInputRef.current?.click()}
-                className="inline-flex items-center justify-center gap-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 px-3 py-1.5 text-xs font-medium text-white transition"
+                className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-gradient-to-r from-indigo-600 to-violet-600 hover:from-indigo-500 hover:to-violet-500 px-3 py-2 text-xs font-semibold text-white shadow-glow transition"
               >
                 <FolderUp className="h-3.5 w-3.5" />
                 Upload Folder
@@ -577,9 +550,9 @@ export const FileTree: React.FC<FileTreeProps> = ({
               <button
                 type="button"
                 onClick={() => uploadInputRef.current?.click()}
-                className={`inline-flex items-center justify-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium transition ${
+                className={`inline-flex items-center justify-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-medium transition ${
                   isDark
-                    ? "border-slate-700 hover:bg-slate-800 text-slate-300"
+                    ? "border-white/10 hover:bg-white/[0.06] text-slate-300"
                     : "border-slate-300 hover:bg-slate-100 text-slate-700"
                 }`}
               >
@@ -593,16 +566,17 @@ export const FileTree: React.FC<FileTreeProps> = ({
         )}
       </div>
 
-      {/* Quick Hint */}
+      {/* Footer Hint */}
       <div
-        className={`px-3 py-2 border-t text-[11px] ${
-          isDark ? "border-slate-800 text-slate-500" : "border-slate-200 text-slate-500"
+        className={`px-3 py-2 border-t text-[10px] flex items-center justify-between ${
+          isDark ? "border-white/[0.07] text-slate-500" : "border-slate-200 text-slate-500"
         }`}
       >
-        Right-click or drag &amp; drop folders
+        <span>Right-click for actions</span>
+        <span>{nodes.filter((n) => !n.is_folder).length} files</span>
       </div>
 
-      {/* Right-Click Context Menu */}
+      {/* Context Menu */}
       {ctxMenu && (
         <div
           className="fixed inset-0 z-50"
@@ -615,8 +589,10 @@ export const FileTree: React.FC<FileTreeProps> = ({
           <div
             style={{ top: ctxMenu.y, left: ctxMenu.x }}
             onClick={(e) => e.stopPropagation()}
-            className={`fixed w-44 rounded-xl border shadow-2xl py-1 text-xs ${
-              isDark ? "bg-[#111827] border-slate-700 text-slate-200" : "bg-white border-slate-200 text-slate-800"
+            className={`fixed w-44 rounded-xl border shadow-2xl py-1.5 text-xs animate-scale-in ${
+              isDark
+                ? "bg-[#121723] border-white/10 text-slate-200"
+                : "bg-white border-slate-200 text-slate-800"
             }`}
           >
             {ctxMenu.node.is_folder && (
@@ -628,7 +604,7 @@ export const FileTree: React.FC<FileTreeProps> = ({
                     setCtxMenu(null);
                     startCreate(p, false);
                   }}
-                  className="w-full text-left px-3 py-1.5 hover:bg-blue-600/20"
+                  className="w-full text-left px-3 py-1.5 hover:bg-indigo-500/20"
                 >
                   New File
                 </button>
@@ -639,7 +615,7 @@ export const FileTree: React.FC<FileTreeProps> = ({
                     setCtxMenu(null);
                     startCreate(p, true);
                   }}
-                  className="w-full text-left px-3 py-1.5 hover:bg-blue-600/20"
+                  className="w-full text-left px-3 py-1.5 hover:bg-indigo-500/20"
                 >
                   New Subfolder
                 </button>
@@ -654,7 +630,7 @@ export const FileTree: React.FC<FileTreeProps> = ({
                     setCtxMenu(null);
                     onSetEntryFile(p);
                   }}
-                  className="w-full text-left px-3 py-1.5 hover:bg-blue-600/20 text-emerald-400"
+                  className="w-full text-left px-3 py-1.5 hover:bg-indigo-500/20 text-emerald-400"
                 >
                   Set as Main Entry
                 </button>
@@ -666,7 +642,7 @@ export const FileTree: React.FC<FileTreeProps> = ({
                 setCtxMenu(null);
                 startRename(n);
               }}
-              className="w-full text-left px-3 py-1.5 hover:bg-blue-600/20"
+              className="w-full text-left px-3 py-1.5 hover:bg-indigo-500/20"
             >
               Rename
             </button>
@@ -676,11 +652,11 @@ export const FileTree: React.FC<FileTreeProps> = ({
                 navigator.clipboard.writeText(ctxMenu.node.path);
                 setCtxMenu(null);
               }}
-              className="w-full text-left px-3 py-1.5 hover:bg-blue-600/20"
+              className="w-full text-left px-3 py-1.5 hover:bg-indigo-500/20"
             >
               Copy Path
             </button>
-            <div className="my-1 border-t border-slate-800" />
+            <div className="my-1 border-t border-white/[0.08]" />
             <button
               type="button"
               onClick={() => {
@@ -696,18 +672,20 @@ export const FileTree: React.FC<FileTreeProps> = ({
         </div>
       )}
 
-      {/* Delete Confirmation Dialog */}
+      {/* Delete Confirmation */}
       {confirmDeleteNode && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-sm p-4 animate-fade-in">
           <div
-            className={`w-full max-w-xs rounded-2xl border p-5 shadow-2xl space-y-3 ${
-              isDark ? "bg-[#0d1323] border-slate-800 text-slate-100" : "bg-white border-slate-200 text-slate-900"
+            className={`w-full max-w-xs rounded-2xl border p-5 shadow-2xl space-y-3 animate-scale-in ${
+              isDark
+                ? "bg-[#121723] border-white/10 text-slate-100"
+                : "bg-white border-slate-200 text-slate-900"
             }`}
           >
             <h4 className="text-sm font-semibold">
               Delete {confirmDeleteNode.is_folder ? "folder" : "file"} "{confirmDeleteNode.name}"?
             </h4>
-            <p className="text-xs text-slate-400">
+            <p className="text-xs text-slate-400 leading-relaxed">
               {confirmDeleteNode.is_folder
                 ? "All files and subfolders inside this folder will be permanently deleted."
                 : "This file will be permanently removed from the project."}

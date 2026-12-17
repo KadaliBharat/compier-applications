@@ -7,13 +7,13 @@ import {
   ChevronDown,
   Cloud,
   CloudUpload,
-  Code2,
   FolderKanban,
   HardDrive,
   LayoutDashboard,
   LogIn,
   LogOut,
   Moon,
+  PanelLeft,
   Play,
   Plus,
   RefreshCw,
@@ -22,6 +22,7 @@ import {
   Shield,
   Square,
   Sun,
+  Terminal,
   Trash2,
   User as UserIcon,
   X,
@@ -31,11 +32,14 @@ import { AuthModal, AuthMode } from "./components/AuthModal";
 import { ConsolePanel } from "./components/ConsolePanel";
 import { BulkUploadItem, FileTree } from "./components/FileTree";
 import { DashboardTab, ProfileDashboard } from "./components/ProfileDashboard";
+import { BrandLogo } from "./components/ui/BrandLogo";
+import { Avatar, Badge, Button, ModalShell } from "./components/ui/Primitives";
 import { makeDefaultGuestProjects, newFileStarter } from "./starterTemplates";
 import { AuthProviders, ConsoleChunk, FileNode, Language, Project, User } from "./types";
 
 const GUEST_STORAGE_KEY = "codz_guest_projects_v1";
 const LAST_PROJECT_KEY = "codz_last_cloud_project_v1";
+const PREFS_KEY = "codz_ide_prefs_v1";
 
 function loadGuestProjects(): Project[] {
   try {
@@ -48,6 +52,24 @@ function loadGuestProjects(): Project[] {
     // fallback
   }
   return makeDefaultGuestProjects();
+}
+
+function loadPrefs(): { isDark: boolean; fontSize: number; leftWidth: number; rightWidth: number } {
+  try {
+    const raw = localStorage.getItem(PREFS_KEY);
+    if (raw) {
+      const p = JSON.parse(raw);
+      return {
+        isDark: typeof p.isDark === "boolean" ? p.isDark : true,
+        fontSize: typeof p.fontSize === "number" ? p.fontSize : 14,
+        leftWidth: typeof p.leftWidth === "number" ? p.leftWidth : 252,
+        rightWidth: typeof p.rightWidth === "number" ? p.rightWidth : 410,
+      };
+    }
+  } catch {
+    // ignore
+  }
+  return { isDark: true, fontSize: 14, leftWidth: 252, rightWidth: 410 };
 }
 
 function getMonacoLanguage(path: string | null): string {
@@ -68,8 +90,14 @@ interface PendingSaveEntry {
 }
 
 export default function App() {
-  const [isDark, setIsDark] = useState(true);
-  const [fontSize, setFontSize] = useState(14);
+  const initialPrefs = useMemo(() => loadPrefs(), []);
+  const [isDark, setIsDark] = useState(initialPrefs.isDark);
+  const [fontSize, setFontSize] = useState(initialPrefs.fontSize);
+  const [leftWidth, setLeftWidth] = useState(initialPrefs.leftWidth);
+  const [rightWidth, setRightWidth] = useState(initialPrefs.rightWidth);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+  const [mobilePane, setMobilePane] = useState<"files" | "editor" | "console">("editor");
+
   const [user, setUser] = useState<User | null>(null);
   const [authChecked, setAuthChecked] = useState(false);
   const [providers, setProviders] = useState<AuthProviders>({
@@ -96,7 +124,7 @@ export default function App() {
   const [saveState, setSaveState] = useState<"saved" | "saving" | "unsaved" | "error">("saved");
   const [lastSavedAt, setLastSavedAt] = useState<Date | null>(null);
 
-  // Per-file pending save queue so switching files/projects NEVER drops an edit
+  // Per-file pending save queue so switching files/projects never drops an edit
   const pendingSavesRef = useRef<Map<string, PendingSaveEntry>>(new Map());
   const fileTimersRef = useRef<Map<string, number>>(new Map());
   const notesTimerRef = useRef<number | null>(null);
@@ -106,6 +134,7 @@ export default function App() {
   const [newProjName, setNewProjName] = useState("");
   const [newProjLang, setNewProjLang] = useState<Language>("python");
   const [projectMenuOpen, setProjectMenuOpen] = useState(false);
+  const [projectFilter, setProjectFilter] = useState("");
 
   // Runner state
   const [runState, setRunState] = useState<"idle" | "compiling" | "running">("idle");
@@ -117,10 +146,6 @@ export default function App() {
   // Toast
   const [toast, setToast] = useState<string | null>(null);
 
-  // Panel widths
-  const [leftWidth, setLeftWidth] = useState(248);
-  const [rightWidth, setRightWidth] = useState(400);
-
   const showToast = useCallback((msg: string) => {
     setToast(msg);
     setTimeout(() => setToast((cur) => (cur === msg ? null : cur)), 3600);
@@ -128,16 +153,15 @@ export default function App() {
 
   useEffect(() => {
     document.documentElement.classList.toggle("dark", isDark);
-  }, [isDark]);
+    localStorage.setItem(PREFS_KEY, JSON.stringify({ isDark, fontSize, leftWidth, rightWidth }));
+  }, [isDark, fontSize, leftWidth, rightWidth]);
 
-  // Persist guest projects locally whenever not logged in
   useEffect(() => {
     if (!user && authChecked) {
       localStorage.setItem(GUEST_STORAGE_KEY, JSON.stringify(projects));
     }
   }, [projects, user, authChecked]);
 
-  // Persist last active cloud project ID for refresh restoration
   useEffect(() => {
     if (user && activeProjectId && !activeProjectId.startsWith("guest-")) {
       localStorage.setItem(LAST_PROJECT_KEY, activeProjectId);
@@ -156,7 +180,6 @@ export default function App() {
     [activeNodes, activeFilePath]
   );
 
-  // Ensure a valid tab is selected when switching projects
   useEffect(() => {
     if (!activeProject || !activeProject.nodes) return;
     const files = activeProject.nodes.filter((n) => !n.is_folder);
@@ -174,7 +197,6 @@ export default function App() {
     }
   }, [activeProject, activeFilePath, openTabs]);
 
-  // Flush all queued pending file saves immediately
   const flushPendingSaves = useCallback(async () => {
     for (const timerId of fileTimersRef.current.values()) {
       window.clearTimeout(timerId);
@@ -205,7 +227,6 @@ export default function App() {
     }
   }, [user, showToast]);
 
-  // Warn before closing tab if unsaved cloud changes exist
   useEffect(() => {
     const onBeforeUnload = (e: BeforeUnloadEvent) => {
       if (user && pendingSavesRef.current.size > 0) {
@@ -239,7 +260,6 @@ export default function App() {
     }
   }, []);
 
-  // Boot: check CSRF/providers, URL tokens (verify_token / reset_token), and existing HttpOnly session
   useEffect(() => {
     let mounted = true;
     const init = async () => {
@@ -349,7 +369,7 @@ export default function App() {
     try {
       await api.logout();
     } catch {
-      // ignore if session already expired
+      // ignore
     }
     setUser(null);
     setViewMode("ide");
@@ -411,7 +431,6 @@ export default function App() {
       setSaveState("saving");
       try {
         await api.updateNode(entry.projectId, entry.nodeId, { content: entry.content });
-        // Only clear if content hasn't changed again while request was in flight
         const latest = pendingSavesRef.current.get(key);
         if (latest && latest.content === entry.content) {
           pendingSavesRef.current.delete(key);
@@ -464,9 +483,7 @@ export default function App() {
     const timerId = window.setTimeout(() => {
       fileTimersRef.current.delete(key);
       const latest = pendingSavesRef.current.get(key);
-      if (latest) {
-        persistSingleEntry(key, latest);
-      }
+      if (latest) persistSingleEntry(key, latest);
     }, 700);
     fileTimersRef.current.set(key, timerId);
   };
@@ -478,7 +495,7 @@ export default function App() {
       setDirtyPaths((d) => ({ ...d, [activeFileNode.path]: false }));
       setSaveState("saved");
       setLastSavedAt(new Date());
-      showToast(`Saved ${activeFileNode.name} locally (Guest Mode)`);
+      showToast(`Saved ${activeFileNode.name} locally`);
       return;
     }
     const key = `${activeProject.id}::${activeFileNode.id}`;
@@ -489,13 +506,13 @@ export default function App() {
       content: activeFileNode.content,
     });
     await flushPendingSaves();
-    showToast(`Saved ${activeFileNode.name} to cloud`);
+    showToast(`Saved ${activeFileNode.name}`);
   }, [activeProject, activeFileNode, flushPendingSaves, projects, showToast, user]);
 
-  // File Tree CRUD
   const handleSelectFile = (path: string) => {
     setActiveFilePath(path);
     setOpenTabs((prev) => (prev.includes(path) ? prev : [...prev, path]));
+    setMobilePane("editor");
   };
 
   const handleCloseTab = (path: string, e: React.MouseEvent) => {
@@ -647,9 +664,7 @@ export default function App() {
       );
     }
 
-    if (firstRunnable) {
-      handleSelectFile(firstRunnable.path);
-    }
+    if (firstRunnable) handleSelectFile(firstRunnable.path);
     showToast(`Uploaded ${uploadedFiles.length} file${uploadedFiles.length === 1 ? "" : "s"}!`);
   };
 
@@ -712,7 +727,6 @@ export default function App() {
 
   const handleDeleteNode = async (node: FileNode) => {
     if (!activeProject) return;
-    // Cancel any pending save for the deleted node
     const key = `${activeProject.id}::${node.id}`;
     const timer = fileTimersRef.current.get(key);
     if (timer) window.clearTimeout(timer);
@@ -769,9 +783,7 @@ export default function App() {
     if (!activeProject) return;
     const zip = new JSZip();
     for (const node of activeProject.nodes || []) {
-      if (!node.is_folder) {
-        zip.file(node.path, node.content || "");
-      }
+      if (!node.is_folder) zip.file(node.path, node.content || "");
     }
     const blob = await zip.generateAsync({ type: "blob" });
     const url = URL.createObjectURL(blob);
@@ -791,7 +803,7 @@ export default function App() {
         setActiveProjectId(created.id);
         setOpenTabs([created.entry_file]);
         setActiveFilePath(created.entry_file);
-        showToast(`Created project '${created.name}'`);
+        showToast(`Created '${created.name}'`);
       } catch (err) {
         showToast(err instanceof Error ? err.message : "Failed to create project");
       }
@@ -824,14 +836,10 @@ export default function App() {
       showToast("Keep at least one workspace");
       return;
     }
-    if (user) {
-      await api.deleteProject(projId).catch(() => {});
-    }
+    if (user) await api.deleteProject(projId).catch(() => {});
     const remaining = projects.filter((p) => p.id !== projId);
     setProjects(remaining);
-    if (activeProjectId === projId) {
-      await selectProject(remaining[0].id);
-    }
+    if (activeProjectId === projId) await selectProject(remaining[0].id);
   };
 
   const appendChunk = useCallback((kind: ConsoleChunk["kind"], text: string) => {
@@ -843,12 +851,8 @@ export default function App() {
 
   const runTarget = useMemo(() => {
     if (!activeProject) return { language: "python" as Language, entryFile: "main.py" };
-    if (activeFilePath?.endsWith(".java")) {
-      return { language: "java" as Language, entryFile: activeFilePath };
-    }
-    if (activeFilePath?.endsWith(".py")) {
-      return { language: "python" as Language, entryFile: activeFilePath };
-    }
+    if (activeFilePath?.endsWith(".java")) return { language: "java" as Language, entryFile: activeFilePath };
+    if (activeFilePath?.endsWith(".py")) return { language: "python" as Language, entryFile: activeFilePath };
     return { language: activeProject.language, entryFile: activeProject.entry_file };
   }, [activeProject, activeFilePath]);
 
@@ -857,10 +861,13 @@ export default function App() {
     if (providers.require_auth_for_execution && !user) {
       setAuthInitialMode("login");
       setAuthModalOpen(true);
-      showToast("Sign in or create a free account to run code securely.");
+      showToast("Sign in or create an account to execute code securely.");
       return;
     }
 
+    if (window.innerWidth < 768) {
+      setMobilePane("console");
+    }
     wsRef.current?.close();
     setConsoleChunks([]);
     setExitInfo(null);
@@ -888,32 +895,26 @@ export default function App() {
     ws.onmessage = (event) => {
       try {
         const msg = JSON.parse(event.data);
-        if (msg.type === "status") {
-          setRunState(msg.state === "compiling" ? "compiling" : "running");
-        } else if (msg.type === "system") {
-          appendChunk("system", msg.data);
-        } else if (msg.type === "stdout") {
-          appendChunk("stdout", msg.data);
-        } else if (msg.type === "stderr") {
-          appendChunk("stderr", msg.data);
-        } else if (msg.type === "exit") {
+        if (msg.type === "status") setRunState(msg.state === "compiling" ? "compiling" : "running");
+        else if (msg.type === "system") appendChunk("system", msg.data);
+        else if (msg.type === "stdout") appendChunk("stdout", msg.data);
+        else if (msg.type === "stderr") appendChunk("stderr", msg.data);
+        else if (msg.type === "exit") {
           setExitInfo({ code: msg.code ?? 0, durationMs: msg.duration_ms ?? 0 });
           setRunState("idle");
         }
       } catch {
-        // ignore parse errors
+        // ignore
       }
     };
 
     ws.onerror = () => {
-      appendChunk("stderr", "WebSocket connection error or session unauthorized.\n");
+      appendChunk("stderr", "WebSocket connection error or unauthorized session.\n");
       setRunState("idle");
     };
 
     ws.onclose = (ev) => {
-      if (ev.code === 1008) {
-        appendChunk("stderr", `${ev.reason || "Authentication required to run code."}\n`);
-      }
+      if (ev.code === 1008) appendChunk("stderr", `${ev.reason || "Authentication required to run code."}\n`);
       setRunState((cur) => (cur !== "idle" ? "idle" : cur));
     };
   }, [activeProject, appendChunk, providers.require_auth_for_execution, runState, runTarget, showToast, stdinPreset, user]);
@@ -952,6 +953,18 @@ export default function App() {
   }, [handleManualSave, handleRun, viewMode]);
 
   const handleEditorMount: OnMount = (editor, monaco) => {
+    monaco.editor.defineTheme("codz-dark", {
+      base: "vs-dark",
+      inherit: true,
+      rules: [],
+      colors: {
+        "editor.background": "#090c12",
+        "editorLineNumber.foreground": "#475569",
+        "editorLineNumber.activeForeground": "#a5b4fc",
+        "editor.lineHighlightBackground": "#111622",
+      },
+    });
+    if (isDark) monaco.editor.setTheme("codz-dark");
     editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.Enter, () => handleRun());
     editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyS, () => handleManualSave());
   };
@@ -959,7 +972,7 @@ export default function App() {
   const startResizeLeft = (e: React.MouseEvent) => {
     const startX = e.clientX;
     const startW = leftWidth;
-    const onMove = (ev: MouseEvent) => setLeftWidth(Math.max(180, Math.min(420, startW + ev.clientX - startX)));
+    const onMove = (ev: MouseEvent) => setLeftWidth(Math.max(190, Math.min(420, startW + ev.clientX - startX)));
     const onUp = () => {
       window.removeEventListener("mousemove", onMove);
       window.removeEventListener("mouseup", onUp);
@@ -971,7 +984,7 @@ export default function App() {
   const startResizeRight = (e: React.MouseEvent) => {
     const startX = e.clientX;
     const startW = rightWidth;
-    const onMove = (ev: MouseEvent) => setRightWidth(Math.max(260, Math.min(680, startW - (ev.clientX - startX))));
+    const onMove = (ev: MouseEvent) => setRightWidth(Math.max(280, Math.min(680, startW - (ev.clientX - startX))));
     const onUp = () => {
       window.removeEventListener("mousemove", onMove);
       window.removeEventListener("mouseup", onUp);
@@ -991,6 +1004,10 @@ export default function App() {
     return (
       <ProfileDashboard
         initialTab={dashboardTab}
+        isDark={isDark}
+        fontSize={fontSize}
+        onToggleTheme={() => setIsDark((d) => !d)}
+        onChangeFontSize={setFontSize}
         onBackToIde={() => setViewMode("ide")}
         onOpenProject={async (projId) => {
           setViewMode("ide");
@@ -1020,71 +1037,100 @@ export default function App() {
     ? lastSavedAt.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" })
     : "";
 
+  const filteredDropdownProjects = projects.filter((p) =>
+    p.name.toLowerCase().includes(projectFilter.trim().toLowerCase())
+  );
+
   return (
     <div
       className={`flex flex-col h-screen w-screen overflow-hidden ${
-        isDark ? "bg-[#0b1120] text-slate-100" : "bg-white text-slate-900"
+        isDark ? "bg-[#07090e] text-slate-100" : "bg-slate-50 text-slate-900"
       }`}
     >
-      {/* Top Navbar */}
+      {/* Compact Premium Top Navigation */}
       <header
         className={`flex items-center justify-between px-3 py-2 border-b shrink-0 gap-2 ${
-          isDark ? "bg-[#0d1323] border-slate-800" : "bg-slate-50 border-slate-200"
+          isDark
+            ? "bg-[#0b0e15]/95 border-white/[0.07] backdrop-blur-md"
+            : "bg-white border-slate-200"
         }`}
       >
-        {/* Left: Brand + Project Selector + Language Pill */}
-        <div className="flex items-center gap-2.5 min-w-0">
-          <div className="flex items-center gap-2 shrink-0">
-            <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-blue-600 text-white shadow shadow-blue-600/30">
-              <Code2 className="h-4.5 w-4.5" />
-            </div>
-            <span className="font-bold text-sm tracking-tight hidden sm:inline">Codz</span>
+        {/* Left: Brand, Sidebar Toggle, Workspace Picker, Language Pill */}
+        <div className="flex items-center gap-2 min-w-0">
+          <button
+            type="button"
+            onClick={() => setSidebarCollapsed((c) => !c)}
+            title="Toggle File Explorer"
+            className={`hidden md:inline-flex p-1.5 rounded-lg transition ${
+              isDark ? "text-slate-400 hover:bg-white/[0.07] hover:text-white" : "text-slate-600 hover:bg-slate-100"
+            }`}
+          >
+            <PanelLeft className="h-4 w-4" />
+          </button>
+
+          <div className="hidden sm:block">
+            <BrandLogo size="sm" isDark={isDark} />
+          </div>
+          <div className="sm:hidden">
+            <BrandLogo size="sm" showWordmark={false} isDark={isDark} />
           </div>
 
-          {/* Project Dropdown */}
-          <div className="relative">
+          {/* Workspace Picker */}
+          <div className="relative min-w-0">
             <button
               type="button"
               onClick={() => setProjectMenuOpen((v) => !v)}
-              className={`flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition max-w-[190px] ${
+              className={`flex items-center gap-1.5 rounded-xl border px-2 sm:px-2.5 py-1.5 text-xs font-medium transition max-w-[115px] sm:max-w-[200px] ${
                 isDark
-                  ? "border-slate-700 bg-slate-900 hover:bg-slate-800 text-slate-200"
-                  : "border-slate-300 bg-white hover:bg-slate-100 text-slate-800"
+                  ? "border-white/10 bg-white/[0.04] hover:bg-white/[0.08] text-slate-100"
+                  : "border-slate-300 bg-slate-50 hover:bg-slate-100 text-slate-800"
               }`}
             >
-              <FolderKanban className="h-3.5 w-3.5 text-blue-400 shrink-0" />
+              <FolderKanban className="h-3.5 w-3.5 text-indigo-400 shrink-0" />
               <span className="truncate">{activeProject?.name || "Workspace"}</span>
               <ChevronDown className="h-3 w-3 text-slate-400 shrink-0" />
             </button>
 
             {projectMenuOpen && (
               <div
-                className={`absolute left-0 mt-1.5 w-64 rounded-xl border shadow-xl z-40 p-1.5 ${
-                  isDark ? "bg-[#111827] border-slate-700" : "bg-white border-slate-200"
+                className={`absolute left-0 mt-2 w-72 rounded-2xl border shadow-2xl z-40 p-2 animate-scale-in ${
+                  isDark ? "bg-[#121723] border-white/10" : "bg-white border-slate-200"
                 }`}
               >
-                <div className="px-2 py-1 text-[10px] font-semibold uppercase tracking-wider text-slate-400">
-                  {user ? "Cloud Workspaces" : "Guest Workspaces (Local)"}
+                <div className="px-2 pb-1.5 flex items-center justify-between">
+                  <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                    {user ? "Cloud Workspaces" : "Guest Workspaces"}
+                  </span>
+                  <span className="text-[10px] text-slate-500">{projects.length} total</span>
                 </div>
+                <input
+                  type="text"
+                  placeholder="Filter workspaces..."
+                  value={projectFilter}
+                  onChange={(e) => setProjectFilter(e.target.value)}
+                  className={`w-full mb-1.5 rounded-lg border px-2.5 py-1.5 text-xs focus:outline-none ${
+                    isDark ? "bg-[#07090e] border-white/10 text-white" : "bg-slate-50 border-slate-200"
+                  }`}
+                />
                 <div className="max-h-56 overflow-y-auto space-y-0.5">
-                  {projects.map((p) => (
+                  {filteredDropdownProjects.map((p) => (
                     <div
                       key={p.id}
                       onClick={() => selectProject(p.id)}
-                      className={`group flex items-center justify-between rounded-lg px-2.5 py-1.5 text-xs cursor-pointer ${
+                      className={`group flex items-center justify-between rounded-xl px-2.5 py-2 text-xs cursor-pointer transition ${
                         p.id === activeProject?.id
-                          ? "bg-blue-600/20 text-blue-400 font-medium"
+                          ? "bg-indigo-500/20 text-indigo-300 font-medium"
                           : isDark
-                          ? "hover:bg-slate-800 text-slate-300"
+                          ? "hover:bg-white/[0.06] text-slate-300"
                           : "hover:bg-slate-100 text-slate-700"
                       }`}
                     >
                       <div className="flex items-center gap-2 min-w-0">
                         <span
-                          className={`text-[10px] font-bold px-1.5 py-0.5 rounded ${
+                          className={`text-[9px] font-bold px-1.5 py-0.5 rounded-md ${
                             p.language === "java"
-                              ? "bg-orange-500/20 text-orange-400"
-                              : "bg-sky-500/20 text-sky-400"
+                              ? "bg-amber-500/15 text-amber-400"
+                              : "bg-cyan-500/15 text-cyan-400"
                           }`}
                         >
                           {p.language === "java" ? "JAVA" : "PY"}
@@ -1098,7 +1144,7 @@ export default function App() {
                             e.stopPropagation();
                             handleDeleteProject(p.id);
                           }}
-                          className="opacity-0 group-hover:opacity-100 p-1 text-slate-400 hover:text-red-400"
+                          className="opacity-0 group-hover:opacity-100 p-1 text-slate-400 hover:text-rose-400"
                         >
                           <Trash2 className="h-3 w-3" />
                         </button>
@@ -1106,102 +1152,84 @@ export default function App() {
                     </div>
                   ))}
                 </div>
-                <div className="mt-1.5 pt-1.5 border-t border-slate-800">
+                <div className="mt-1.5 pt-1.5 border-t border-white/[0.08]">
                   <button
                     type="button"
                     onClick={() => {
                       setProjectMenuOpen(false);
                       setNewProjModal(true);
                     }}
-                    className="w-full flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium text-blue-400 hover:bg-blue-600/10"
+                    className="w-full flex items-center gap-1.5 rounded-xl px-2.5 py-2 text-xs font-semibold text-indigo-400 hover:bg-indigo-500/15 transition"
                   >
                     <Plus className="h-3.5 w-3.5" />
-                    New Project
+                    New Project Workspace
                   </button>
                 </div>
               </div>
             )}
           </div>
 
-          {/* Language Switcher Pill */}
+          {/* Language Segmented Switcher */}
           <div
-            className={`hidden md:flex items-center rounded-lg p-0.5 border ${
-              isDark ? "bg-slate-900 border-slate-800" : "bg-slate-200 border-slate-300"
+            className={`hidden sm:flex items-center rounded-xl p-0.5 border ${
+              isDark ? "bg-white/[0.03] border-white/10" : "bg-slate-100 border-slate-300"
             }`}
           >
             <button
               type="button"
               onClick={() => handleLanguageSwitch("python")}
-              className={`px-2.5 py-1 rounded-md text-xs font-medium transition ${
+              className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-medium transition ${
                 activeProject?.language === "python"
-                  ? "bg-sky-600 text-white shadow-sm"
+                  ? "bg-gradient-to-r from-cyan-600 to-indigo-600 text-white shadow-sm"
                   : "text-slate-400 hover:text-white"
               }`}
             >
-              Python 3
+              <span className="h-1.5 w-1.5 rounded-full bg-cyan-300" />
+              Python
             </button>
             <button
               type="button"
               onClick={() => handleLanguageSwitch("java")}
-              className={`px-2.5 py-1 rounded-md text-xs font-medium transition ${
+              className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-medium transition ${
                 activeProject?.language === "java"
-                  ? "bg-orange-600 text-white shadow-sm"
+                  ? "bg-gradient-to-r from-amber-600 to-orange-600 text-white shadow-sm"
                   : "text-slate-400 hover:text-white"
               }`}
             >
+              <span className="h-1.5 w-1.5 rounded-full bg-amber-300" />
               Java
             </button>
           </div>
-
-          {/* Storage Location Badge */}
-          {user ? (
-            <span
-              title="All projects & files are saved to the server SQLite database"
-              className="hidden xl:inline-flex items-center gap-1 rounded-full bg-emerald-500/10 border border-emerald-500/30 px-2 py-0.5 text-[10px] font-medium text-emerald-400"
-            >
-              <Cloud className="h-3 w-3" /> Cloud Saved
-            </span>
-          ) : (
-            <span
-              title="Guest files are stored in browser localStorage only. Sign in to save permanently."
-              className="hidden xl:inline-flex items-center gap-1 rounded-full bg-amber-500/10 border border-amber-500/30 px-2 py-0.5 text-[10px] font-medium text-amber-300"
-            >
-              <HardDrive className="h-3 w-3" /> Guest · Local Only
-            </span>
-          )}
         </div>
 
-        {/* Center: Run / Stop + Save Status */}
+        {/* Center: Run / Stop + Save Indicator + Storage Badge */}
         <div className="flex items-center gap-2">
           {runState === "idle" ? (
-            <button
-              type="button"
+            <Button
+              variant="emerald"
+              size="sm"
               onClick={handleRun}
               title={`Compile & Run ${runTarget.entryFile} (Ctrl+Enter)`}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 active:scale-[0.98] px-4 py-1.5 text-xs font-semibold text-white shadow-md shadow-emerald-600/25 transition"
+              className="px-4"
             >
               <Play className="h-3.5 w-3.5 fill-current" />
               <span>Run</span>
-            </button>
+            </Button>
           ) : (
-            <button
-              type="button"
-              onClick={handleStop}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-rose-600 hover:bg-rose-500 px-4 py-1.5 text-xs font-semibold text-white shadow-md transition"
-            >
+            <Button variant="danger" size="sm" onClick={handleStop} className="px-4">
               <Square className="h-3.5 w-3.5 fill-current" />
-              Stop
-            </button>
+              <span>Stop</span>
+            </Button>
           )}
 
           {saveState === "error" ? (
             <button
               type="button"
               onClick={flushPendingSaves}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-rose-500/50 bg-rose-500/10 px-2.5 py-1.5 text-xs font-medium text-rose-300 hover:bg-rose-500/20 transition"
+              className="inline-flex items-center gap-1.5 rounded-xl border border-rose-500/40 bg-rose-500/10 px-2.5 py-1.5 text-xs font-medium text-rose-300 hover:bg-rose-500/20 transition"
             >
               <AlertCircle className="h-3.5 w-3.5" />
-              <span>Retry Save</span>
+              <span>Retry</span>
               <RefreshCw className="h-3 w-3" />
             </button>
           ) : (
@@ -1209,13 +1237,13 @@ export default function App() {
               type="button"
               onClick={handleManualSave}
               title="Save file (Ctrl+S)"
-              className={`hidden sm:inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs transition ${
+              className={`hidden md:inline-flex items-center gap-1.5 rounded-xl border px-2.5 py-1.5 text-xs transition ${
                 isDark
-                  ? "border-slate-700 bg-slate-900 hover:bg-slate-800 text-slate-300"
+                  ? "border-white/10 bg-white/[0.03] hover:bg-white/[0.07] text-slate-300"
                   : "border-slate-300 bg-white hover:bg-slate-100 text-slate-700"
               }`}
             >
-              <Save className="h-3.5 w-3.5" />
+              <Save className="h-3.5 w-3.5 text-indigo-400" />
               <span>
                 {saveState === "saving"
                   ? "Saving..."
@@ -1225,28 +1253,45 @@ export default function App() {
                   ? lastSavedStr
                     ? `Saved ${lastSavedStr}`
                     : "Saved"
-                  : "Saved locally"}
+                  : "Local"}
               </span>
             </button>
           )}
+
+          <div className="hidden xl:flex">
+            {user ? (
+              <Badge tone="emerald">
+                <Cloud className="h-3 w-3" /> Cloud
+              </Badge>
+            ) : (
+              <Badge tone="amber">
+                <HardDrive className="h-3 w-3" /> Guest Local
+              </Badge>
+            )}
+          </div>
         </div>
 
-        {/* Right: Font size, Theme, Auth / Profile Dropdown */}
+        {/* Right: Font Controls, Theme, Auth / Profile Avatar Dropdown */}
         <div className="flex items-center gap-1.5">
-          <div className="hidden lg:flex items-center gap-1 text-xs text-slate-400 mr-1">
+          <div
+            className={`hidden lg:flex items-center rounded-xl border text-[11px] ${
+              isDark ? "border-white/10 bg-white/[0.03] text-slate-400" : "border-slate-300 bg-white text-slate-600"
+            }`}
+          >
             <button
               type="button"
               onClick={() => setFontSize((s) => Math.max(11, s - 1))}
-              className="px-1.5 py-0.5 rounded hover:bg-slate-800"
-              title="Decrease font size"
+              className="px-2 py-1 hover:text-white transition"
+              title="Decrease editor font size"
             >
               A-
             </button>
+            <span className="h-3 w-px bg-white/10" />
             <button
               type="button"
               onClick={() => setFontSize((s) => Math.min(22, s + 1))}
-              className="px-1.5 py-0.5 rounded hover:bg-slate-800"
-              title="Increase font size"
+              className="px-2 py-1 hover:text-white transition"
+              title="Increase editor font size"
             >
               A+
             </button>
@@ -1256,9 +1301,9 @@ export default function App() {
             type="button"
             onClick={() => setIsDark((d) => !d)}
             title="Toggle Dark/Light Theme"
-            className={`p-1.5 rounded-lg border transition ${
+            className={`p-1.5 rounded-xl border transition ${
               isDark
-                ? "border-slate-700 bg-slate-900 text-slate-300 hover:text-white"
+                ? "border-white/10 bg-white/[0.03] text-slate-300 hover:text-white hover:bg-white/[0.08]"
                 : "border-slate-300 bg-white text-slate-700 hover:bg-slate-100"
             }`}
           >
@@ -1271,132 +1316,162 @@ export default function App() {
                 type="button"
                 onClick={handleSaveGuestToCloud}
                 title="Import local guest workspaces into your cloud account"
-                className="hidden xl:inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-900 hover:bg-slate-800 px-2.5 py-1.5 text-xs text-slate-300"
+                className="hidden 2xl:inline-flex items-center gap-1 rounded-xl border border-white/10 bg-white/[0.03] hover:bg-white/[0.08] px-2.5 py-1.5 text-xs text-slate-300 transition"
               >
-                <CloudUpload className="h-3.5 w-3.5 text-blue-400" />
+                <CloudUpload className="h-3.5 w-3.5 text-indigo-400" />
                 Import Guest
               </button>
 
               <button
                 type="button"
                 onClick={() => setProfileMenuOpen((v) => !v)}
-                className="flex items-center gap-2 rounded-lg border border-slate-700 bg-slate-900 hover:bg-slate-800 px-2.5 py-1 text-xs transition"
+                className={`flex items-center gap-2 rounded-xl border px-2 py-1 text-xs transition ${
+                  isDark
+                    ? "border-white/10 bg-white/[0.04] hover:bg-white/[0.08] text-slate-100"
+                    : "border-slate-300 bg-white hover:bg-slate-100 text-slate-800"
+                }`}
               >
-                {user.avatar_url ? (
-                  <img src={user.avatar_url} alt={user.name} className="h-5 w-5 rounded-full object-cover" />
-                ) : (
-                  <UserIcon className="h-3.5 w-3.5 text-blue-400" />
-                )}
-                <span className="max-w-[110px] truncate font-medium">{user.name}</span>
+                <Avatar name={user.name} src={user.avatar_url} size="xs" />
+                <span className="hidden sm:inline max-w-[105px] truncate font-medium">
+                  {user.name}
+                </span>
                 <ChevronDown className="h-3 w-3 text-slate-400" />
               </button>
 
               {profileMenuOpen && (
                 <div
-                  className={`absolute right-0 top-full mt-1.5 w-52 rounded-xl border shadow-2xl z-50 p-1.5 text-xs ${
-                    isDark ? "bg-[#111827] border-slate-700 text-slate-200" : "bg-white border-slate-200 text-slate-800"
+                  className={`absolute right-0 top-full mt-2 w-60 rounded-2xl border shadow-2xl z-50 p-2 text-xs animate-scale-in ${
+                    isDark ? "bg-[#121723] border-white/10 text-slate-200" : "bg-white border-slate-200 text-slate-800"
                   }`}
                 >
-                  <div className="px-2.5 py-1.5 border-b border-slate-800 mb-1">
-                    <div className="font-semibold truncate">{user.name}</div>
-                    <div className="text-[11px] text-slate-400 truncate">@{user.username}</div>
+                  <div className="flex items-center gap-2.5 px-2.5 py-2 border-b border-white/[0.08] mb-1.5">
+                    <Avatar name={user.name} src={user.avatar_url} size="md" />
+                    <div className="min-w-0">
+                      <div className="font-semibold text-white truncate">{user.name}</div>
+                      <div className="text-[11px] text-slate-400 truncate">@{user.username}</div>
+                      {user.email && (
+                        <div className="text-[10px] text-slate-500 truncate">{user.email}</div>
+                      )}
+                    </div>
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => openDashboardTab("overview")}
-                    className="w-full flex items-center gap-2 rounded-lg px-2.5 py-1.5 hover:bg-blue-600/20"
-                  >
-                    <UserIcon className="h-3.5 w-3.5 text-blue-400" /> My Profile
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => openDashboardTab("overview")}
-                    className="w-full flex items-center gap-2 rounded-lg px-2.5 py-1.5 hover:bg-blue-600/20"
-                  >
-                    <LayoutDashboard className="h-3.5 w-3.5 text-sky-400" /> Dashboard
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => openDashboardTab("projects")}
-                    className="w-full flex items-center gap-2 rounded-lg px-2.5 py-1.5 hover:bg-blue-600/20"
-                  >
-                    <FolderKanban className="h-3.5 w-3.5 text-emerald-400" /> My Projects
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => openDashboardTab("activity")}
-                    className="w-full flex items-center gap-2 rounded-lg px-2.5 py-1.5 hover:bg-blue-600/20"
-                  >
-                    <Activity className="h-3.5 w-3.5 text-amber-400" /> Recent Activity
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => openDashboardTab("settings")}
-                    className="w-full flex items-center gap-2 rounded-lg px-2.5 py-1.5 hover:bg-blue-600/20"
-                  >
-                    <Settings className="h-3.5 w-3.5 text-slate-400" /> Account Settings
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => openDashboardTab("security")}
-                    className="w-full flex items-center gap-2 rounded-lg px-2.5 py-1.5 hover:bg-blue-600/20"
-                  >
-                    <Shield className="h-3.5 w-3.5 text-purple-400" /> Security
-                  </button>
-                  <div className="my-1 border-t border-slate-800" />
+                  {[
+                    { label: "My Dashboard", tab: "overview" as DashboardTab, icon: <LayoutDashboard className="h-3.5 w-3.5 text-indigo-400" /> },
+                    { label: "My Projects", tab: "projects" as DashboardTab, icon: <FolderKanban className="h-3.5 w-3.5 text-emerald-400" /> },
+                    { label: "Recent Activity", tab: "activity" as DashboardTab, icon: <Activity className="h-3.5 w-3.5 text-amber-400" /> },
+                    { label: "Account Settings", tab: "settings" as DashboardTab, icon: <Settings className="h-3.5 w-3.5 text-cyan-400" /> },
+                    { label: "Security", tab: "security" as DashboardTab, icon: <Shield className="h-3.5 w-3.5 text-violet-400" /> },
+                  ].map((item) => (
+                    <button
+                      key={item.label}
+                      type="button"
+                      onClick={() => openDashboardTab(item.tab)}
+                      className="w-full flex items-center gap-2.5 rounded-xl px-2.5 py-2 hover:bg-indigo-500/15 transition"
+                    >
+                      {item.icon}
+                      <span>{item.label}</span>
+                    </button>
+                  ))}
+                  <div className="my-1.5 border-t border-white/[0.08]" />
                   <button
                     type="button"
                     onClick={handleLogout}
-                    className="w-full flex items-center gap-2 rounded-lg px-2.5 py-1.5 hover:bg-rose-500/20 text-rose-400"
+                    className="w-full flex items-center gap-2.5 rounded-xl px-2.5 py-2 hover:bg-rose-500/15 text-rose-400 transition"
                   >
-                    <LogOut className="h-3.5 w-3.5" /> Logout
+                    <LogOut className="h-3.5 w-3.5" />
+                    <span>Logout</span>
                   </button>
                 </div>
               )}
             </div>
           ) : (
-            <button
-              type="button"
+            <Button
+              variant="primary"
+              size="sm"
               onClick={() => {
                 setAuthInitialMode("login");
                 setAuthModalOpen(true);
               }}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 px-3 py-1.5 text-xs font-semibold text-white shadow transition"
             >
               <LogIn className="h-3.5 w-3.5" />
-              <span>Sign In / Register</span>
-            </button>
+              <span>Sign In</span>
+            </Button>
           )}
         </div>
       </header>
 
+      {/* Mobile / Tablet Pane Switcher */}
+      <div
+        className={`flex md:hidden items-center justify-around border-b px-2 py-1.5 text-xs ${
+          isDark ? "bg-[#0b0e15] border-white/[0.07]" : "bg-slate-100 border-slate-200"
+        }`}
+      >
+        {(
+          [
+            { id: "files", label: "Files", icon: <FolderKanban className="h-3.5 w-3.5" /> },
+            { id: "editor", label: "Editor", icon: <UserIcon className="h-3.5 w-3.5 hidden" /> },
+            { id: "console", label: "Console", icon: <Terminal className="h-3.5 w-3.5" /> },
+          ] as const
+        ).map((m) => (
+          <button
+            key={m.id}
+            type="button"
+            onClick={() => setMobilePane(m.id)}
+            className={`flex-1 flex items-center justify-center gap-1.5 rounded-lg py-1.5 font-medium transition ${
+              mobilePane === m.id
+                ? "bg-indigo-600 text-white"
+                : "text-slate-400 hover:text-white"
+            }`}
+          >
+            {m.label}
+          </button>
+        ))}
+      </div>
+
       {/* Main 3-Pane IDE Body */}
       <div className="flex flex-1 min-h-0 overflow-hidden">
-        <div style={{ width: leftWidth }} className="shrink-0 h-full">
-          <FileTree
-            nodes={activeNodes}
-            activePath={activeFilePath}
-            entryFile={activeProject?.entry_file || ""}
-            onSelectFile={handleSelectFile}
-            onCreateNode={handleCreateNode}
-            onBulkUpload={handleBulkUpload}
-            onRenameNode={handleRenameNode}
-            onDeleteNode={handleDeleteNode}
-            onSetEntryFile={handleSetEntryFile}
-            onDownloadZip={handleDownloadZip}
-            isDark={isDark}
+        {/* Left Explorer */}
+        {!sidebarCollapsed && (
+          <div
+            style={{ "--left-w": `${leftWidth}px` } as React.CSSProperties}
+            className={`${
+              mobilePane === "files" ? "flex w-full" : "hidden"
+            } md:flex md:w-[var(--left-w)] md:shrink-0 h-full`}
+          >
+            <div className="w-full h-full">
+              <FileTree
+                nodes={activeNodes}
+                activePath={activeFilePath}
+                entryFile={activeProject?.entry_file || ""}
+                onSelectFile={handleSelectFile}
+                onCreateNode={handleCreateNode}
+                onBulkUpload={handleBulkUpload}
+                onRenameNode={handleRenameNode}
+                onDeleteNode={handleDeleteNode}
+                onSetEntryFile={handleSetEntryFile}
+                onDownloadZip={handleDownloadZip}
+                isDark={isDark}
+              />
+            </div>
+          </div>
+        )}
+
+        {!sidebarCollapsed && (
+          <div
+            onMouseDown={startResizeLeft}
+            className="hidden md:block w-1 cursor-col-resize bg-transparent hover:bg-indigo-500/60 transition shrink-0"
           />
-        </div>
+        )}
 
+        {/* Center Monaco Editor */}
         <div
-          onMouseDown={startResizeLeft}
-          className="w-1 cursor-col-resize bg-transparent hover:bg-blue-500/50 transition shrink-0"
-        />
-
-        <div className="flex-1 flex flex-col min-w-0 h-full">
+          className={`${
+            mobilePane === "editor" ? "flex" : "hidden"
+          } md:flex flex-1 flex-col min-w-0 h-full`}
+        >
+          {/* File Tabs */}
           <div
             className={`flex items-center overflow-x-auto border-b shrink-0 ${
-              isDark ? "bg-[#0d1323] border-slate-800" : "bg-slate-100 border-slate-200"
+              isDark ? "bg-[#0b0e15] border-white/[0.07]" : "bg-slate-100 border-slate-200"
             }`}
           >
             {openTabs.map((tabPath) => {
@@ -1408,13 +1483,13 @@ export default function App() {
                   key={tabPath}
                   onClick={() => setActiveFilePath(tabPath)}
                   title={tabPath}
-                  className={`group flex items-center gap-2 px-3 py-2 text-xs border-r cursor-pointer shrink-0 transition ${
+                  className={`group flex items-center gap-2 px-3.5 py-2 text-xs border-r cursor-pointer shrink-0 transition ${
                     active
                       ? isDark
-                        ? "bg-[#0b1120] text-white border-t-2 border-t-blue-500 border-r-slate-800"
-                        : "bg-white text-slate-900 border-t-2 border-t-blue-500 border-r-slate-200"
+                        ? "bg-[#090c12] text-white border-t-2 border-t-indigo-500 border-r-white/[0.07]"
+                        : "bg-white text-slate-900 border-t-2 border-t-indigo-500 border-r-slate-200"
                       : isDark
-                      ? "text-slate-400 hover:bg-slate-800/50 border-r-slate-800"
+                      ? "text-slate-400 hover:bg-white/[0.04] border-r-white/[0.07]"
                       : "text-slate-600 hover:bg-slate-200/60 border-r-slate-200"
                   }`}
                 >
@@ -1423,18 +1498,22 @@ export default function App() {
                   <button
                     type="button"
                     onClick={(e) => handleCloseTab(tabPath, e)}
-                    className="opacity-60 group-hover:opacity-100 hover:text-rose-400 rounded"
+                    className="opacity-50 group-hover:opacity-100 hover:text-rose-400 rounded"
                   >
                     <X className="h-3 w-3" />
                   </button>
                 </div>
               );
             })}
-            <div className="ml-auto px-3 text-[11px] text-slate-500 shrink-0 hidden sm:block">
-              Run target: <span className="text-emerald-400 font-mono">{runTarget.entryFile}</span>
+            <div className="ml-auto px-3 text-[11px] text-slate-500 shrink-0 hidden sm:flex items-center gap-2">
+              <span>Run target:</span>
+              <span className="rounded-md bg-emerald-500/10 border border-emerald-500/20 px-2 py-0.5 text-emerald-400 font-mono text-[10px]">
+                {runTarget.entryFile}
+              </span>
             </div>
           </div>
 
+          {/* Monaco Code Area */}
           <div className="flex-1 min-h-0">
             {activeFileNode ? (
               <Editor
@@ -1442,7 +1521,7 @@ export default function App() {
                 path={activeFileNode.path}
                 language={getMonacoLanguage(activeFileNode.path)}
                 value={activeFileNode.content}
-                theme={isDark ? "vs-dark" : "light"}
+                theme={isDark ? "codz-dark" : "light"}
                 onChange={handleEditorChange}
                 onMount={handleEditorMount}
                 options={{
@@ -1452,13 +1531,15 @@ export default function App() {
                   automaticLayout: true,
                   tabSize: 4,
                   scrollBeyondLastLine: false,
-                  padding: { top: 12 },
+                  padding: { top: 14 },
                   smoothScrolling: true,
+                  cursorBlinking: "smooth",
+                  renderLineHighlight: "all",
                 }}
               />
             ) : (
-              <div className="flex h-full items-center justify-center text-sm text-slate-500">
-                Select or create a file in the Explorer to start coding.
+              <div className="flex h-full flex-col items-center justify-center text-sm text-slate-500 space-y-2">
+                <p>Select or create a file in the Explorer to start coding.</p>
               </div>
             )}
           </div>
@@ -1466,30 +1547,38 @@ export default function App() {
 
         <div
           onMouseDown={startResizeRight}
-          className="w-1 cursor-col-resize bg-transparent hover:bg-blue-500/50 transition shrink-0"
+          className="hidden md:block w-1 cursor-col-resize bg-transparent hover:bg-indigo-500/60 transition shrink-0"
         />
 
-        <div style={{ width: rightWidth }} className="shrink-0 h-full">
-          <ConsolePanel
-            chunks={consoleChunks}
-            runState={runState}
-            exitInfo={exitInfo}
-            stdinPreset={stdinPreset}
-            notes={activeProject?.notes || ""}
-            onChangeStdinPreset={setStdinPreset}
-            onChangeNotes={handleNotesChange}
-            onSendInteractiveInput={handleSendInteractiveInput}
-            onSendEof={handleSendEof}
-            onClearConsole={() => {
-              setConsoleChunks([]);
-              setExitInfo(null);
-            }}
-            isDark={isDark}
-          />
+        {/* Right Console / Stdin / Notes */}
+        <div
+          style={{ "--right-w": `${rightWidth}px` } as React.CSSProperties}
+          className={`${
+            mobilePane === "console" ? "flex w-full" : "hidden"
+          } md:flex md:w-[var(--right-w)] md:shrink-0 h-full`}
+        >
+          <div className="w-full h-full">
+            <ConsolePanel
+              chunks={consoleChunks}
+              runState={runState}
+              exitInfo={exitInfo}
+              stdinPreset={stdinPreset}
+              notes={activeProject?.notes || ""}
+              onChangeStdinPreset={setStdinPreset}
+              onChangeNotes={handleNotesChange}
+              onSendInteractiveInput={handleSendInteractiveInput}
+              onSendEof={handleSendEof}
+              onClearConsole={() => {
+                setConsoleChunks([]);
+                setExitInfo(null);
+              }}
+              isDark={isDark}
+            />
+          </div>
         </div>
       </div>
 
-      {/* Auth Modal */}
+      {/* Auth Experience */}
       <AuthModal
         isOpen={authModalOpen}
         initialMode={authInitialMode}
@@ -1500,73 +1589,52 @@ export default function App() {
       />
 
       {/* New Project Modal */}
-      {newProjModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-sm p-4">
-          <form
-            onSubmit={handleCreateProject}
-            className={`w-full max-w-sm rounded-2xl border p-5 shadow-2xl ${
-              isDark ? "bg-[#0d1323] border-slate-800" : "bg-white border-slate-200"
-            }`}
-          >
-            <h3 className="text-base font-semibold mb-3">Create New Workspace</h3>
-            <div className="space-y-3">
-              <div>
-                <label className="block text-xs text-slate-400 mb-1">Workspace Name</label>
-                <input
-                  autoFocus
-                  type="text"
-                  placeholder="e.g. DSA Practice"
-                  value={newProjName}
-                  onChange={(e) => setNewProjName(e.target.value)}
-                  className={`w-full rounded-lg border px-3 py-2 text-sm focus:border-blue-500 focus:outline-none ${
-                    isDark ? "bg-slate-900 border-slate-700 text-white" : "bg-slate-50 border-slate-300"
+      <ModalShell isOpen={newProjModal} onClose={() => setNewProjModal(false)} title="Create New Workspace">
+        <form onSubmit={handleCreateProject} className="space-y-4">
+          <div>
+            <label className="block text-xs text-slate-400 mb-1.5">Workspace Name</label>
+            <input
+              autoFocus
+              type="text"
+              placeholder="e.g. DSA Practice"
+              value={newProjName}
+              onChange={(e) => setNewProjName(e.target.value)}
+              className="w-full rounded-xl border border-white/10 bg-white/[0.03] px-3.5 py-2.5 text-sm text-white focus:border-indigo-500 focus:outline-none"
+            />
+          </div>
+          <div>
+            <label className="block text-xs text-slate-400 mb-1.5">Language</label>
+            <div className="grid grid-cols-2 gap-2">
+              {(["python", "java"] as Language[]).map((lang) => (
+                <button
+                  key={lang}
+                  type="button"
+                  onClick={() => setNewProjLang(lang)}
+                  className={`rounded-xl border py-2.5 text-xs font-semibold transition ${
+                    newProjLang === lang
+                      ? "border-indigo-500 bg-indigo-500/20 text-indigo-300"
+                      : "border-white/10 text-slate-400 hover:text-white"
                   }`}
-                />
-              </div>
-              <div>
-                <label className="block text-xs text-slate-400 mb-1">Language</label>
-                <div className="grid grid-cols-2 gap-2">
-                  {(["python", "java"] as Language[]).map((lang) => (
-                    <button
-                      key={lang}
-                      type="button"
-                      onClick={() => setNewProjLang(lang)}
-                      className={`rounded-lg border py-2 text-xs font-semibold transition ${
-                        newProjLang === lang
-                          ? "border-blue-500 bg-blue-600/20 text-blue-400"
-                          : isDark
-                          ? "border-slate-700 text-slate-400"
-                          : "border-slate-300 text-slate-600"
-                      }`}
-                    >
-                      {lang === "python" ? "Python 3" : "Java (OpenJDK)"}
-                    </button>
-                  ))}
-                </div>
-              </div>
+                >
+                  {lang === "python" ? "Python 3" : "Java 21"}
+                </button>
+              ))}
             </div>
-            <div className="mt-5 flex justify-end gap-2">
-              <button
-                type="button"
-                onClick={() => setNewProjModal(false)}
-                className="rounded-lg px-3 py-1.5 text-xs text-slate-400 hover:text-white"
-              >
-                Cancel
-              </button>
-              <button
-                type="submit"
-                className="rounded-lg bg-blue-600 hover:bg-blue-500 px-4 py-1.5 text-xs font-semibold text-white"
-              >
-                Create
-              </button>
-            </div>
-          </form>
-        </div>
-      )}
+          </div>
+          <div className="flex justify-end gap-2 pt-1">
+            <Button type="button" variant="ghost" onClick={() => setNewProjModal(false)}>
+              Cancel
+            </Button>
+            <Button type="submit" variant="primary">
+              Create Workspace
+            </Button>
+          </div>
+        </form>
+      </ModalShell>
 
       {/* Toast Notification */}
       {toast && (
-        <div className="fixed bottom-4 left-1/2 -translate-x-1/2 z-50 rounded-xl bg-slate-900 border border-slate-700 px-4 py-2 text-xs text-slate-100 shadow-xl">
+        <div className="fixed bottom-4 left-1/2 -translate-x-1/2 z-50 rounded-xl bg-[#121723]/95 border border-indigo-500/30 px-4 py-2 text-xs text-slate-100 shadow-2xl backdrop-blur-md animate-slide-up">
           {toast}
         </div>
       )}
