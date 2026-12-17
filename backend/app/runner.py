@@ -148,8 +148,13 @@ def _wrap_command_in_sandbox(
         ]
 
         if caps["sudo_bwrap_ready"]:
-            # Ensure unprivileged runner can read/write this specific job workspace
+            # Ensure unprivileged sandbox user can read workspace files and write compiled .class outputs to _out
             os.chmod(workdir, 0o777)
+            for item in workdir.rglob("*"):
+                if item.is_dir():
+                    os.chmod(item, 0o777)
+                elif item.is_file():
+                    os.chmod(item, 0o644)
             full_cmd = ["sudo", "-n", "-u", settings.sandbox_runner_user, *bwrap_cmd]
         else:
             if settings.strict_sandbox and caps["runner_user_exists"]:
