@@ -124,6 +124,16 @@ export const api = {
       body: JSON.stringify(payload),
     }),
 
+  bulkCreateNodes: (
+    projectId: string,
+    nodes: { path: string; is_folder: boolean; content: string }[],
+    overwrite = true
+  ) =>
+    request<FileNode[]>(`/api/projects/${projectId}/nodes/bulk`, {
+      method: "POST",
+      body: JSON.stringify({ nodes, overwrite }),
+    }),
+
   updateNode: (
     projectId: string,
     nodeId: string,

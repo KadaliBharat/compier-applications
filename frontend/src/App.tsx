@@ -20,7 +20,7 @@ import {
 import { api, getRunnerWsUrl, getStoredToken, setStoredToken } from "./api";
 import { AuthModal } from "./components/AuthModal";
 import { ConsolePanel } from "./components/ConsolePanel";
-import { FileTree } from "./components/FileTree";
+import { BulkUploadItem, FileTree } from "./components/FileTree";
 import { makeDefaultGuestProjects, newFileStarter } from "./starterTemplates";
 import { AuthProviders, ConsoleChunk, FileNode, Language, Project, User } from "./types";
 
@@ -385,6 +385,97 @@ export default function App() {
     }
   };
 
+  const handleBulkUpload = async (items: BulkUploadItem[]) => {
+    if (!activeProject || items.length === 0) return;
+
+    const uploadedFiles = items.filter((i) => !i.is_folder);
+    const firstJava = uploadedFiles.find((f) => f.path.endsWith(".java"));
+    const firstPy = uploadedFiles.find((f) => f.path.endsWith(".py"));
+    const firstRunnable = firstJava || firstPy || uploadedFiles[0];
+
+    let updatedLang = activeProject.language;
+    let updatedEntry = activeProject.entry_file;
+    if (firstJava && !firstPy && activeProject.language !== "java") {
+      updatedLang = "java";
+      updatedEntry = firstJava.path;
+    } else if (firstPy && !firstJava && activeProject.language !== "python") {
+      updatedLang = "python";
+      updatedEntry = firstPy.path;
+    } else if (firstRunnable && !(activeProject.nodes || []).some((n) => !n.is_folder)) {
+      updatedEntry = firstRunnable.path;
+    }
+
+    if (user) {
+      try {
+        const updatedNodes = await api.bulkCreateNodes(activeProject.id, items, true);
+        if (updatedLang !== activeProject.language || updatedEntry !== activeProject.entry_file) {
+          await api.updateProject(activeProject.id, {
+            language: updatedLang,
+            entry_file: updatedEntry,
+          });
+        }
+        setProjects((prev) =>
+          prev.map((p) =>
+            p.id === activeProject.id
+              ? { ...p, language: updatedLang, entry_file: updatedEntry, nodes: updatedNodes }
+              : p
+          )
+        );
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : "Folder upload failed");
+        return;
+      }
+    } else {
+      const byPath = new Map<string, FileNode>();
+      for (const existing of activeProject.nodes || []) {
+        byPath.set(existing.path, existing);
+      }
+      let seq = 0;
+      for (const item of items) {
+        const norm = item.path.replace(/\\/g, "/").replace(/^\/+|\/+$/g, "");
+        if (!norm) continue;
+        const parts = norm.split("/");
+        for (let i = 1; i < parts.length; i++) {
+          const fp = parts.slice(0, i).join("/");
+          if (!byPath.has(fp)) {
+            byPath.set(fp, {
+              id: `g-${Date.now()}-${seq++}`,
+              path: fp,
+              name: parts[i - 1],
+              is_folder: true,
+              content: "",
+            });
+          }
+        }
+        const cur = byPath.get(norm);
+        if (cur && !cur.is_folder && !item.is_folder) {
+          byPath.set(norm, { ...cur, content: item.content });
+        } else if (!cur) {
+          byPath.set(norm, {
+            id: `g-${Date.now()}-${seq++}`,
+            path: norm,
+            name: parts[parts.length - 1],
+            is_folder: item.is_folder,
+            content: item.is_folder ? "" : item.content,
+          });
+        }
+      }
+      const merged = Array.from(byPath.values());
+      setProjects((prev) =>
+        prev.map((p) =>
+          p.id === activeProject.id
+            ? { ...p, language: updatedLang, entry_file: updatedEntry, nodes: merged }
+            : p
+        )
+      );
+    }
+
+    if (firstRunnable) {
+      handleSelectFile(firstRunnable.path);
+    }
+    showToast(`Uploaded ${uploadedFiles.length} file${uploadedFiles.length === 1 ? "" : "s"}!`);
+  };
+
   const handleRenameNode = async (node: FileNode, newPath: string) => {
     if (!activeProject) return;
     if (user) {
@@ -560,13 +651,24 @@ export default function App() {
     ]);
   }, []);
 
+  const runTarget = useMemo(() => {
+    if (!activeProject) return { language: "python" as Language, entryFile: "main.py" };
+    if (activeFilePath?.endsWith(".java")) {
+      return { language: "java" as Language, entryFile: activeFilePath };
+    }
+    if (activeFilePath?.endsWith(".py")) {
+      return { language: "python" as Language, entryFile: activeFilePath };
+    }
+    return { language: activeProject.language, entryFile: activeProject.entry_file };
+  }, [activeProject, activeFilePath]);
+
   const handleRun = useCallback(() => {
     if (!activeProject || runState !== "idle") return;
     wsRef.current?.close();
 
     setConsoleChunks([]);
     setExitInfo(null);
-    setRunState(activeProject.language === "java" ? "compiling" : "running");
+    setRunState(runTarget.language === "java" ? "compiling" : "running");
 
     const ws = new WebSocket(getRunnerWsUrl());
     wsRef.current = ws;
@@ -575,15 +677,12 @@ export default function App() {
       .filter((n) => !n.is_folder)
       .map((n) => ({ path: n.path, content: n.content }));
 
-    // If user is currently viewing a runnable file of the active language, run their entry file
-    const entry = activeProject.entry_file;
-
     ws.onopen = () => {
       ws.send(
         JSON.stringify({
           type: "start",
-          language: activeProject.language,
-          entry_file: entry,
+          language: runTarget.language,
+          entry_file: runTarget.entryFile,
           files: filesPayload,
           stdin: stdinPreset,
         })
@@ -618,7 +717,7 @@ export default function App() {
     ws.onclose = () => {
       setRunState((cur) => (cur !== "idle" ? "idle" : cur));
     };
-  }, [activeProject, appendChunk, runState, stdinPreset]);
+  }, [activeProject, appendChunk, runState, runTarget, stdinPreset]);
 
   const handleStop = () => {
     if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
@@ -827,11 +926,11 @@ export default function App() {
             <button
               type="button"
               onClick={handleRun}
-              title="Compile & Run (Ctrl+Enter)"
+              title={`Compile & Run ${runTarget.entryFile} (Ctrl+Enter)`}
               className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 active:scale-[0.98] px-4 py-1.5 text-xs font-semibold text-white shadow-md shadow-emerald-600/25 transition"
             >
               <Play className="h-3.5 w-3.5 fill-current" />
-              Run
+              <span>Run</span>
             </button>
           ) : (
             <button
@@ -951,6 +1050,7 @@ export default function App() {
             entryFile={activeProject?.entry_file || ""}
             onSelectFile={handleSelectFile}
             onCreateNode={handleCreateNode}
+            onBulkUpload={handleBulkUpload}
             onRenameNode={handleRenameNode}
             onDeleteNode={handleDeleteNode}
             onSetEntryFile={handleSetEntryFile}
@@ -1005,7 +1105,7 @@ export default function App() {
               );
             })}
             <div className="ml-auto px-3 text-[11px] text-slate-500 shrink-0 hidden sm:block">
-              Entry: <span className="text-emerald-400 font-mono">{activeProject?.entry_file}</span>
+              Run target: <span className="text-emerald-400 font-mono">{runTarget.entryFile}</span>
             </div>
           </div>
 

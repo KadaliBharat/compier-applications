@@ -1,4 +1,5 @@
 import React, { useMemo, useRef, useState } from "react";
+import JSZip from "jszip";
 import {
   ChevronDown,
   ChevronRight,
@@ -9,12 +10,19 @@ import {
   Folder,
   FolderOpen,
   FolderPlus,
+  FolderUp,
   Pencil,
   PlayCircle,
   Trash2,
   Upload,
 } from "lucide-react";
 import { FileNode } from "../types";
+
+export interface BulkUploadItem {
+  path: string;
+  is_folder: boolean;
+  content: string;
+}
 
 interface TreeItem {
   node: FileNode;
@@ -27,6 +35,7 @@ interface FileTreeProps {
   entryFile: string;
   onSelectFile: (path: string) => void;
   onCreateNode: (path: string, isFolder: boolean, content?: string) => Promise<void>;
+  onBulkUpload: (items: BulkUploadItem[]) => Promise<void>;
   onRenameNode: (node: FileNode, newPath: string) => Promise<void>;
   onDeleteNode: (node: FileNode) => Promise<void>;
   onSetEntryFile: (path: string) => void;
@@ -91,6 +100,7 @@ export const FileTree: React.FC<FileTreeProps> = ({
   entryFile,
   onSelectFile,
   onCreateNode,
+  onBulkUpload,
   onRenameNode,
   onDeleteNode,
   onSetEntryFile,
@@ -102,7 +112,9 @@ export const FileTree: React.FC<FileTreeProps> = ({
   const [createValue, setCreateValue] = useState("");
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [renameValue, setRenameValue] = useState("");
+  const [isDragOver, setIsDragOver] = useState(false);
   const uploadInputRef = useRef<HTMLInputElement | null>(null);
+  const folderInputRef = useRef<HTMLInputElement | null>(null);
 
   const tree = useMemo(() => buildTree(nodes), [nodes]);
 
@@ -144,15 +156,119 @@ export const FileTree: React.FC<FileTreeProps> = ({
     await onRenameNode(node, newPath);
   };
 
+  const shouldIgnorePath = (relPath: string) => {
+    const lower = relPath.toLowerCase();
+    return (
+      lower.endsWith(".class") ||
+      lower.endsWith(".pyc") ||
+      lower.endsWith(".jar") ||
+      lower.endsWith(".exe") ||
+      lower.endsWith(".ds_store") ||
+      lower.includes("/.git/") ||
+      lower.startsWith(".git/") ||
+      lower.includes("/__pycache__/") ||
+      lower.includes("/node_modules/")
+    );
+  };
+
   const handleUploadFiles = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const files = e.target.files;
-    if (!files) return;
+    if (!files || files.length === 0) return;
+    const items: BulkUploadItem[] = [];
     for (const file of Array.from(files)) {
-      const content = await file.text();
-      await onCreateNode(file.name, false, content);
-      onSelectFile(file.name);
+      if (file.name.toLowerCase().endsWith(".zip")) {
+        const zip = await JSZip.loadAsync(file);
+        for (const [zPath, entry] of Object.entries(zip.files)) {
+          const clean = zPath.replace(/^\/+|\/+$/g, "");
+          if (!clean || shouldIgnorePath(clean)) continue;
+          if (entry.dir) {
+            items.push({ path: clean, is_folder: true, content: "" });
+          } else {
+            const content = await entry.async("string");
+            items.push({ path: clean, is_folder: false, content });
+          }
+        }
+      } else {
+        const rel = (file as File & { webkitRelativePath?: string }).webkitRelativePath || file.name;
+        const clean = rel.replace(/\\/g, "/").replace(/^\/+|\/+$/g, "");
+        if (!clean || shouldIgnorePath(clean)) continue;
+        const content = await file.text();
+        items.push({ path: clean, is_folder: false, content });
+      }
     }
     e.target.value = "";
+    if (items.length > 0) {
+      await onBulkUpload(items);
+    }
+  };
+
+  const readEntryRecursive = async (entry: FileSystemEntry, prefix = ""): Promise<BulkUploadItem[]> => {
+    const cleanName = entry.name.replace(/^\/+|\/+$/g, "");
+    const relPath = prefix ? `${prefix}/${cleanName}` : cleanName;
+    if (shouldIgnorePath(relPath)) return [];
+
+    if (entry.isFile) {
+      const file = await new Promise<File>((resolve, reject) =>
+        (entry as FileSystemFileEntry).file(resolve, reject)
+      );
+      if (file.name.toLowerCase().endsWith(".zip")) {
+        const zip = await JSZip.loadAsync(file);
+        const zItems: BulkUploadItem[] = [];
+        for (const [zPath, zEntry] of Object.entries(zip.files)) {
+          const clean = zPath.replace(/^\/+|\/+$/g, "");
+          if (!clean || shouldIgnorePath(clean)) continue;
+          zItems.push({
+            path: clean,
+            is_folder: zEntry.dir,
+            content: zEntry.dir ? "" : await zEntry.async("string"),
+          });
+        }
+        return zItems;
+      }
+      return [{ path: relPath, is_folder: false, content: await file.text() }];
+    }
+
+    if (entry.isDirectory) {
+      const reader = (entry as FileSystemDirectoryEntry).createReader();
+      const allEntries: FileSystemEntry[] = [];
+      while (true) {
+        const batch = await new Promise<FileSystemEntry[]>((resolve, reject) =>
+          reader.readEntries(resolve, reject)
+        );
+        if (batch.length === 0) break;
+        allEntries.push(...batch);
+      }
+      const results: BulkUploadItem[] = [{ path: relPath, is_folder: true, content: "" }];
+      for (const child of allEntries) {
+        results.push(...(await readEntryRecursive(child, relPath)));
+      }
+      return results;
+    }
+    return [];
+  };
+
+  const handleDrop = async (e: React.DragEvent) => {
+    e.preventDefault();
+    setIsDragOver(false);
+    const dtItems = e.dataTransfer.items;
+    const collected: BulkUploadItem[] = [];
+    if (dtItems && dtItems.length > 0) {
+      for (const item of Array.from(dtItems)) {
+        const entry = item.webkitGetAsEntry?.();
+        if (entry) {
+          collected.push(...(await readEntryRecursive(entry)));
+        }
+      }
+    } else if (e.dataTransfer.files.length > 0) {
+      for (const f of Array.from(e.dataTransfer.files)) {
+        if (!shouldIgnorePath(f.name)) {
+          collected.push({ path: f.name, is_folder: false, content: await f.text() });
+        }
+      }
+    }
+    if (collected.length > 0) {
+      await onBulkUpload(collected);
+    }
   };
 
   const renderInlineCreate = (parentPath: string, depth: number) => {
@@ -333,8 +449,18 @@ export const FileTree: React.FC<FileTreeProps> = ({
 
   return (
     <div
-      className={`flex flex-col h-full select-none border-r ${
-        isDark ? "bg-[#0d1323] border-slate-800" : "bg-slate-50 border-slate-200"
+      onDragOver={(e) => {
+        e.preventDefault();
+        setIsDragOver(true);
+      }}
+      onDragLeave={() => setIsDragOver(false)}
+      onDrop={handleDrop}
+      className={`flex flex-col h-full select-none border-r transition ${
+        isDragOver
+          ? "ring-2 ring-inset ring-blue-500 bg-blue-500/10"
+          : isDark
+          ? "bg-[#0d1323] border-slate-800"
+          : "bg-slate-50 border-slate-200"
       }`}
     >
       {/* Explorer Header */}
@@ -346,7 +472,7 @@ export const FileTree: React.FC<FileTreeProps> = ({
         <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
           Files
         </span>
-        <div className="flex items-center gap-1">
+        <div className="flex items-center gap-0.5">
           <button
             type="button"
             title="New File"
@@ -373,7 +499,7 @@ export const FileTree: React.FC<FileTreeProps> = ({
           </button>
           <button
             type="button"
-            title="Upload file"
+            title="Upload Files or .zip"
             onClick={() => uploadInputRef.current?.click()}
             className={`p-1 rounded transition ${
               isDark
@@ -382,6 +508,18 @@ export const FileTree: React.FC<FileTreeProps> = ({
             }`}
           >
             <Upload className="h-3.5 w-3.5" />
+          </button>
+          <button
+            type="button"
+            title="Upload Entire Folder (preserves subfolders)"
+            onClick={() => folderInputRef.current?.click()}
+            className={`p-1 rounded transition ${
+              isDark
+                ? "text-slate-400 hover:bg-slate-800 hover:text-blue-400"
+                : "text-slate-600 hover:bg-slate-200"
+            }`}
+          >
+            <FolderUp className="h-3.5 w-3.5" />
           </button>
           <button
             type="button"
@@ -402,6 +540,14 @@ export const FileTree: React.FC<FileTreeProps> = ({
             className="hidden"
             onChange={handleUploadFiles}
           />
+          <input
+            ref={folderInputRef}
+            type="file"
+            multiple
+            {...({ webkitdirectory: "", directory: "" } as React.InputHTMLAttributes<HTMLInputElement>)}
+            className="hidden"
+            onChange={handleUploadFiles}
+          />
         </div>
       </div>
 
@@ -409,8 +555,30 @@ export const FileTree: React.FC<FileTreeProps> = ({
       <div className="flex-1 overflow-y-auto py-1.5">
         {renderInlineCreate("", 0)}
         {tree.length === 0 && !creating ? (
-          <div className="px-4 py-6 text-center text-xs text-slate-500">
-            No files yet. Click <span className="text-slate-300">+</span> above to create a file or folder.
+          <div className="px-4 py-6 text-center text-xs text-slate-500 space-y-3">
+            <p>No files yet. Drag &amp; drop a folder here, or use the buttons below:</p>
+            <div className="flex flex-col gap-1.5">
+              <button
+                type="button"
+                onClick={() => folderInputRef.current?.click()}
+                className="inline-flex items-center justify-center gap-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 px-3 py-1.5 text-xs font-medium text-white transition"
+              >
+                <FolderUp className="h-3.5 w-3.5" />
+                Upload Folder
+              </button>
+              <button
+                type="button"
+                onClick={() => uploadInputRef.current?.click()}
+                className={`inline-flex items-center justify-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium transition ${
+                  isDark
+                    ? "border-slate-700 hover:bg-slate-800 text-slate-300"
+                    : "border-slate-300 hover:bg-slate-100 text-slate-700"
+                }`}
+              >
+                <Upload className="h-3.5 w-3.5" />
+                Upload Files / .zip
+              </button>
+            </div>
           </div>
         ) : (
           renderItems(tree, 0)
@@ -423,7 +591,7 @@ export const FileTree: React.FC<FileTreeProps> = ({
           isDark ? "border-slate-800 text-slate-500" : "border-slate-200 text-slate-500"
         }`}
       >
-        Hover items to rename, delete, or set <span className="text-emerald-400 font-medium">main</span>
+        Drag &amp; drop folders or click <span className="text-blue-400 font-medium">Upload Folder</span>
       </div>
     </div>
   );

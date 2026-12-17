@@ -32,6 +32,7 @@ rsync -a --delete \
   --exclude '.git' \
   --exclude 'frontend/node_modules' \
   --exclude 'backend/.venv' \
+  --exclude 'backend/.env' \
   --exclude 'backend/data' \
   "${REPO_DIR}/" "${APP_DIR}/"
 

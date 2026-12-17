@@ -119,6 +119,23 @@ def _detect_java_main_class(workdir: Path, entry_file: str, java_files: list[Pat
     return None, None
 
 
+def _select_java_compile_targets(workdir: Path, entry_file: str, all_java: list[Path]) -> tuple[list[Path], Optional[Path]]:
+    """Scope javac targets so unrelated practice folders don't collide while preserving multi-file & packaged projects."""
+    root = workdir.resolve()
+    norm_entry = entry_file.replace("\\", "/").strip().strip("/")
+    entry_path = (root / norm_entry).resolve() if norm_entry else None
+    if entry_path and entry_path.exists() and entry_path.suffix == ".java":
+        try:
+            src = entry_path.read_text(encoding="utf-8", errors="replace")
+        except Exception:
+            src = ""
+        if PACKAGE_RE.search(src):
+            return all_java, entry_path
+        same_dir = sorted(p for p in all_java if p.parent.resolve() == entry_path.parent)
+        return (same_dir or [entry_path]), entry_path
+    return all_java, None
+
+
 def _resolve_toolchain() -> tuple[str, Optional[str], Optional[str]]:
     py_exe = sys.executable or shutil.which("python3") or shutil.which("python")
     javac_exe = shutil.which("javac")
@@ -157,7 +174,8 @@ async def run_sync(body: SyncRunRequest):
                 return {"stdout": "", "stderr": "No .java files found in project.", "exit_code": 1, "duration_ms": 0}
             out_dir = workdir / "_out"
             out_dir.mkdir(exist_ok=True)
-            rel_files = [jf.relative_to(workdir).as_posix() for jf in java_files]
+            targets, entry_path = _select_java_compile_targets(workdir, body.entry_file, java_files)
+            rel_files = [jf.relative_to(workdir).as_posix() for jf in targets]
             comp = await asyncio.create_subprocess_exec(
                 javac_exe, "-encoding", "UTF-8", "-d", "_out", *rel_files,
                 cwd=str(workdir),
@@ -171,6 +189,21 @@ async def run_sync(body: SyncRunRequest):
                 _kill_process_tree(comp)
                 return {"stdout": "", "stderr": "Compilation timed out.", "exit_code": 124, "duration_ms": int((time.perf_counter() - started) * 1000)}
 
+            if comp.returncode != 0 and entry_path and len(targets) > 1:
+                # Fallback: compile only the active file if sibling practice files in the same folder conflict
+                single_rel = entry_path.relative_to(workdir).as_posix()
+                comp2 = await asyncio.create_subprocess_exec(
+                    javac_exe, "-encoding", "UTF-8", "-d", "_out", single_rel,
+                    cwd=str(workdir),
+                    stdout=asyncio.subprocess.PIPE,
+                    stderr=asyncio.subprocess.PIPE,
+                    preexec_fn=_posix_preexec(settings.compile_timeout_sec, 512, apply_as_limit=False) if os.name == "posix" else None,
+                )
+                c_out2, c_err2 = await asyncio.wait_for(comp2.communicate(), timeout=settings.compile_timeout_sec)
+                if comp2.returncode == 0:
+                    comp, c_out, c_err = comp2, c_out2, c_err2
+                    targets = [entry_path]
+
             if comp.returncode != 0:
                 return {
                     "stdout": c_out.decode("utf-8", errors="replace"),
@@ -179,7 +212,7 @@ async def run_sync(body: SyncRunRequest):
                     "duration_ms": int((time.perf_counter() - started) * 1000),
                 }
 
-            main_cls, _ = _detect_java_main_class(workdir, body.entry_file, java_files)
+            main_cls, _ = _detect_java_main_class(workdir, body.entry_file, targets)
             if not main_cls:
                 return {"stdout": "", "stderr": "Could not find a Java class with main(String[] args).", "exit_code": 1, "duration_ms": 0}
 
@@ -281,10 +314,10 @@ async def ws_run(websocket: WebSocket):
 
             out_dir = workdir / "_out"
             out_dir.mkdir(exist_ok=True)
-            rel_files = [jf.relative_to(workdir).as_posix() for jf in java_files]
+            targets, entry_path = _select_java_compile_targets(workdir, entry_file, java_files)
+            rel_files = [jf.relative_to(workdir).as_posix() for jf in targets]
 
             await send_evt("status", state="compiling")
-            await send_evt("system", data=f"> javac -d _out {' '.join(rel_files)}\n")
 
             comp = await asyncio.create_subprocess_exec(
                 javac_exe, "-encoding", "UTF-8", "-d", "_out", *rel_files,
@@ -302,6 +335,21 @@ async def ws_run(websocket: WebSocket):
                 await send_evt("exit", code=124, duration_ms=int((time.perf_counter() - started) * 1000))
                 return
 
+            if comp.returncode != 0 and entry_path and len(targets) > 1:
+                single_rel = entry_path.relative_to(workdir).as_posix()
+                comp2 = await asyncio.create_subprocess_exec(
+                    javac_exe, "-encoding", "UTF-8", "-d", "_out", single_rel,
+                    cwd=str(workdir),
+                    stdout=asyncio.subprocess.PIPE,
+                    stderr=asyncio.subprocess.PIPE,
+                    preexec_fn=_posix_preexec(settings.compile_timeout_sec, 512, apply_as_limit=False) if os.name == "posix" else None,
+                )
+                active_proc = comp2
+                c_out2, c_err2 = await asyncio.wait_for(comp2.communicate(), timeout=settings.compile_timeout_sec)
+                if comp2.returncode == 0:
+                    comp, c_out, c_err = comp2, c_out2, c_err2
+                    targets = [entry_path]
+
             if c_out:
                 await send_evt("stdout", data=c_out.decode("utf-8", errors="replace"))
             if c_err:
@@ -311,13 +359,12 @@ async def ws_run(websocket: WebSocket):
                 await send_evt("exit", code=comp.returncode, duration_ms=int((time.perf_counter() - started) * 1000))
                 return
 
-            main_cls, resolved_rel = _detect_java_main_class(workdir, entry_file, java_files)
+            main_cls, resolved_rel = _detect_java_main_class(workdir, entry_file, targets)
             if not main_cls:
                 await send_evt("stderr", data="No Java class with public static void main(String[] args) found.\n")
                 await send_evt("exit", code=1, duration_ms=int((time.perf_counter() - started) * 1000))
                 return
 
-            await send_evt("system", data=f"> java -cp _out {main_cls}\n")
             cmd = [java_exe, f"-Xmx{settings.max_memory_mb}m", "-cp", "_out", main_cls]
             apply_as = False
         else:
@@ -335,7 +382,6 @@ async def ws_run(websocket: WebSocket):
                     return
                 entry_file = py_files[0].relative_to(workdir).as_posix()
 
-            await send_evt("system", data=f"> python3 -u {entry_file}\n")
             cmd = [py_exe, "-u", entry_file]
             apply_as = True
 

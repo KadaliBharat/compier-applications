@@ -12,6 +12,7 @@ from .auth import get_current_user
 from .database import get_db
 from .models import FileNode, Project, User
 from .schemas import (
+    BulkCreateNodesRequest,
     CreateNodeRequest,
     CreateProjectRequest,
     FileNodeOut,
@@ -254,6 +255,64 @@ def create_node(
         .all()
     )
     return nodes
+
+
+@router.post("/{project_id}/nodes/bulk", response_model=list[FileNodeOut], status_code=status.HTTP_201_CREATED)
+def bulk_create_nodes(
+    project_id: str,
+    body: BulkCreateNodesRequest,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Upload multiple files and nested folders in a single request."""
+    project = get_owned_project(db, project_id, current_user)
+    existing_by_path = {
+        n.path: n
+        for n in db.query(FileNode).filter(FileNode.project_id == project.id).all()
+    }
+    now = datetime.now(timezone.utc)
+
+    for item in body.nodes:
+        norm_path = normalize_rel_path(item.path)
+        parts = norm_path.split("/")
+        for i in range(1, len(parts)):
+            folder_path = "/".join(parts[:i])
+            if folder_path not in existing_by_path:
+                folder_node = FileNode(
+                    project_id=project.id,
+                    path=folder_path,
+                    name=parts[i - 1],
+                    is_folder=True,
+                    content="",
+                )
+                db.add(folder_node)
+                existing_by_path[folder_path] = folder_node
+
+        existing = existing_by_path.get(norm_path)
+        if existing:
+            if body.overwrite and not existing.is_folder and not item.is_folder:
+                existing.content = item.content
+                existing.updated_at = now
+        else:
+            new_node = FileNode(
+                project_id=project.id,
+                path=norm_path,
+                name=parts[-1],
+                is_folder=item.is_folder,
+                content="" if item.is_folder else item.content,
+            )
+            db.add(new_node)
+            existing_by_path[norm_path] = new_node
+
+    project.updated_at = now
+    db.commit()
+
+    return (
+        db.query(FileNode)
+        .filter(FileNode.project_id == project.id)
+        .order_by(FileNode.is_folder.desc(), FileNode.path.asc())
+        .all()
+    )
 
 
 @router.patch("/{project_id}/nodes/{node_id}", response_model=list[FileNodeOut])

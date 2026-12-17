@@ -101,6 +101,17 @@ class CreateNodeRequest(BaseModel):
     content: str = ""
 
 
+class BulkNodeItem(BaseModel):
+    path: str = Field(..., min_length=1, max_length=512)
+    is_folder: bool = False
+    content: str = ""
+
+
+class BulkCreateNodesRequest(BaseModel):
+    nodes: list[BulkNodeItem]
+    overwrite: bool = True
+
+
 class UpdateNodeRequest(BaseModel):
     new_path: Optional[str] = Field(default=None, min_length=1, max_length=512)
     content: Optional[str] = None
