@@ -6,7 +6,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
-from . import auth, profile, projects, runner
+from . import admin, auth, profile, projects, runner
 from .config import get_settings
 from .database import Base, engine, run_safe_migrations
 
@@ -18,6 +18,7 @@ async def lifespan(_: FastAPI):
     settings.validate_production_security()
     Base.metadata.create_all(bind=engine)
     run_safe_migrations(engine)
+    auth.ensure_bootstrap_admin()
     yield
 
 
@@ -36,6 +37,7 @@ app.add_middleware(
 )
 
 app.include_router(auth.router)
+app.include_router(admin.router)
 app.include_router(profile.router)
 app.include_router(projects.router)
 app.include_router(runner.router)

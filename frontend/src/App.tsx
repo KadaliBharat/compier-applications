@@ -29,6 +29,7 @@ import {
   X,
 } from "lucide-react";
 import { api, getRunnerWsUrl } from "./api";
+import { AdminDashboard } from "./components/AdminDashboard";
 import { AuthModal, AuthMode } from "./components/AuthModal";
 import { ConsolePanel } from "./components/ConsolePanel";
 import { BulkUploadItem, FileTree } from "./components/FileTree";
@@ -137,7 +138,7 @@ export default function App() {
   const [authModalOpen, setAuthModalOpen] = useState(false);
   const [authInitialMode, setAuthInitialMode] = useState<AuthMode>("login");
   const [authResetToken, setAuthResetToken] = useState("");
-  const [viewMode, setViewMode] = useState<"ide" | "dashboard">("ide");
+  const [viewMode, setViewMode] = useState<"ide" | "dashboard" | "admin">("ide");
   const [dashboardTab, setDashboardTab] = useState<DashboardTab>("overview");
   const [profileMenuOpen, setProfileMenuOpen] = useState(false);
 
@@ -338,6 +339,7 @@ export default function App() {
           token_exchange_failed: "Google token exchange failed. Check client credentials and redirect URI.",
           invalid_id_token: "Could not verify Google identity token.",
           account_conflict: "This email is already linked to a different Google account.",
+          account_disabled: "This account has been deactivated. Contact an administrator.",
         };
         showToast(errorMessages[authErr] || `Google sign-in failed: ${authErr}`);
       }
@@ -413,6 +415,11 @@ export default function App() {
     setAuthModalOpen(false);
     setUser(authedUser);
     pendingSavesRef.current.clear();
+    if (authedUser.role === "admin") {
+      setViewMode("admin");
+    } else {
+      setViewMode("ide");
+    }
     try {
       await loadAuthenticatedWorkspace();
       showToast(`Signed in as ${authedUser.name}`);
@@ -1114,15 +1121,31 @@ export default function App() {
     }
   };
 
+  if (viewMode === "admin" && user && user.role === "admin") {
+    return (
+      <AdminDashboard
+        currentUser={user}
+        onBackToIde={() => setViewMode("ide")}
+        onOpenProfile={() => {
+          setDashboardTab("overview");
+          setViewMode("dashboard");
+        }}
+        onLogout={handleLogout}
+      />
+    );
+  }
+
   if (viewMode === "dashboard" && user) {
     return (
       <ProfileDashboard
         initialTab={dashboardTab}
+        currentUser={user}
         isDark={isDark}
         fontSize={fontSize}
         onToggleTheme={() => setIsDark((d) => !d)}
         onChangeFontSize={setFontSize}
         onBackToIde={() => setViewMode("ide")}
+        onOpenAdminDashboard={user.role === "admin" ? () => setViewMode("admin") : undefined}
         onOpenProject={async (projId) => {
           setViewMode("ide");
           await selectProject(projId);
@@ -1496,7 +1519,11 @@ export default function App() {
                 type="button"
                 onClick={() => setProfileMenuOpen((v) => !v)}
                 className={`flex items-center gap-2 rounded-xl border px-2 py-1 text-xs transition ${
-                  isDark
+                  user.role === "admin"
+                    ? isDark
+                      ? "border-amber-500/35 bg-amber-500/[0.07] hover:bg-amber-500/[0.14] text-slate-100"
+                      : "border-amber-400 bg-amber-50 hover:bg-amber-100 text-slate-900"
+                    : isDark
                     ? "border-white/10 bg-white/[0.04] hover:bg-white/[0.08] text-slate-100"
                     : "border-slate-300 bg-white hover:bg-slate-100 text-slate-800"
                 }`}
@@ -1505,27 +1532,64 @@ export default function App() {
                 <span className="hidden sm:inline max-w-[105px] truncate font-medium">
                   {user.name}
                 </span>
+                <span className="hidden sm:inline text-slate-500">|</span>
+                <span
+                  className={`hidden sm:inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[10px] font-bold tracking-wider ${
+                    user.role === "admin"
+                      ? "bg-amber-500/20 text-amber-300 border border-amber-500/40"
+                      : "bg-cyan-500/15 text-cyan-300 border border-cyan-500/30"
+                  }`}
+                >
+                  {user.role === "admin" ? "ADMIN" : "USER"}
+                </span>
                 <ChevronDown className="h-3 w-3 text-slate-400" />
               </button>
 
               {profileMenuOpen && (
                   <div
-                    className={`absolute right-0 top-full mt-2 w-60 rounded-2xl border shadow-2xl z-50 p-2 text-xs animate-scale-in ${
+                    className={`absolute right-0 top-full mt-2 w-64 rounded-2xl border shadow-2xl z-50 p-2 text-xs animate-scale-in ${
                       isDark ? "bg-[#121723] border-white/10 text-slate-200" : "bg-white border-slate-200 text-slate-800"
                     }`}
                   >
                   <div className="flex items-center gap-2.5 px-2.5 py-2 border-b border-white/[0.08] mb-1.5">
                     <Avatar name={user.name} src={user.avatar_url} size="md" />
-                    <div className="min-w-0">
-                      <div className="font-semibold text-white truncate">{user.name}</div>
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center justify-between gap-1.5">
+                        <span className="font-semibold text-white truncate">{user.name}</span>
+                        <span
+                          className={`rounded-md px-1.5 py-0.5 text-[9px] font-bold tracking-wider shrink-0 ${
+                            user.role === "admin"
+                              ? "bg-amber-500/20 text-amber-300 border border-amber-500/40"
+                              : "bg-cyan-500/15 text-cyan-300 border border-cyan-500/30"
+                          }`}
+                        >
+                          {user.role === "admin" ? "ADMIN" : "USER"}
+                        </span>
+                      </div>
                       <div className="text-[11px] text-slate-400 truncate">@{user.username}</div>
                       {user.email && (
                         <div className="text-[10px] text-slate-500 truncate">{user.email}</div>
                       )}
                     </div>
                   </div>
+                  {user.role === "admin" && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setProfileMenuOpen(false);
+                        setViewMode("admin");
+                      }}
+                      className="w-full flex items-center justify-between rounded-xl px-2.5 py-2 mb-1 bg-amber-500/10 hover:bg-amber-500/20 text-amber-300 font-semibold transition"
+                    >
+                      <span className="flex items-center gap-2.5">
+                        <Shield className="h-3.5 w-3.5 text-amber-400" />
+                        <span>Admin Dashboard</span>
+                      </span>
+                      <span className="text-[9px] uppercase tracking-wider opacity-80">RBAC</span>
+                    </button>
+                  )}
                   {[
-                    { label: "My Dashboard", tab: "overview" as DashboardTab, icon: <LayoutDashboard className="h-3.5 w-3.5 text-indigo-400" /> },
+                    { label: "Profile", tab: "overview" as DashboardTab, icon: <LayoutDashboard className="h-3.5 w-3.5 text-indigo-400" /> },
                     { label: "My Projects", tab: "projects" as DashboardTab, icon: <FolderKanban className="h-3.5 w-3.5 text-emerald-400" /> },
                     { label: "Recent Activity", tab: "activity" as DashboardTab, icon: <Activity className="h-3.5 w-3.5 text-amber-400" /> },
                     { label: "Account Settings", tab: "settings" as DashboardTab, icon: <Settings className="h-3.5 w-3.5 text-cyan-400" /> },

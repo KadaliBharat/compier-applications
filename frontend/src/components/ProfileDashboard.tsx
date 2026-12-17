@@ -44,11 +44,13 @@ export type DashboardTab = "overview" | "projects" | "activity" | "settings" | "
 
 interface ProfileDashboardProps {
   initialTab?: DashboardTab;
+  currentUser: User;
   isDark: boolean;
   fontSize: number;
   onToggleTheme: () => void;
   onChangeFontSize: (size: number) => void;
   onBackToIde: () => void;
+  onOpenAdminDashboard?: () => void;
   onOpenProject: (projectId: string) => void;
   onCreateProject: (name: string, language: Language) => Promise<void>;
   onRenameProject: (projectId: string, newName: string) => Promise<void>;
@@ -139,11 +141,13 @@ function activityMeta(action: string): { icon: React.ReactNode; tone: string } {
 
 export const ProfileDashboard: React.FC<ProfileDashboardProps> = ({
   initialTab = "overview",
+  currentUser,
   isDark,
   fontSize,
   onToggleTheme,
   onChangeFontSize,
   onBackToIde,
+  onOpenAdminDashboard,
   onOpenProject,
   onCreateProject,
   onRenameProject,
@@ -369,6 +373,25 @@ export const ProfileDashboard: React.FC<ProfileDashboardProps> = ({
         </div>
 
         <div className="flex items-center gap-2">
+          <div className="hidden md:flex items-center gap-2 rounded-xl border border-white/10 bg-white/[0.03] px-2.5 py-1.5 text-xs">
+            <span className="font-medium text-slate-200 max-w-[140px] truncate">{currentUser.name}</span>
+            <span className="text-slate-600">|</span>
+            <span
+              className={`rounded-md px-1.5 py-0.5 text-[10px] font-bold tracking-wider ${
+                currentUser.role === "admin"
+                  ? "bg-amber-500/20 text-amber-300 border border-amber-500/35"
+                  : "bg-cyan-500/15 text-cyan-300 border border-cyan-500/30"
+              }`}
+            >
+              {currentUser.role === "admin" ? "ADMIN" : "USER"}
+            </span>
+          </div>
+          {currentUser.role === "admin" && onOpenAdminDashboard && (
+            <Button variant="secondary" size="sm" onClick={onOpenAdminDashboard}>
+              <Shield className="h-3.5 w-3.5 text-amber-400" />
+              <span className="hidden sm:inline">Admin Dashboard</span>
+            </Button>
+          )}
           <Button variant="secondary" size="sm" onClick={loadDashboard} title="Refresh data">
             <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />
           </Button>

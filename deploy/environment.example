@@ -56,3 +56,8 @@ AWS_REGION=ap-south-1
 S3_BUCKET=YOUR_PRIVATE_CODZ_S3_BUCKET
 S3_SSE_ALGORITHM=AES256
 STORAGE_LOCAL_ROOT=./data/object-storage
+
+# Server-Side Admin Provisioning (create/verify initial admin on startup)
+BOOTSTRAP_ADMIN_EMAIL=
+BOOTSTRAP_ADMIN_PASSWORD=
+BOOTSTRAP_ADMIN_NAME=Platform Admin

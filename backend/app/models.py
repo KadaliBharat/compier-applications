@@ -23,6 +23,8 @@ class User(Base):
     email = Column(String(255), unique=True, index=True, nullable=True)
     password_hash = Column(String(255), nullable=True)
     email_verified = Column(Boolean, nullable=False, default=False)
+    role = Column(String(16), nullable=False, default="user", index=True)  # user | admin
+    is_active = Column(Boolean, nullable=False, default=True, index=True)
     profession = Column(String(120), nullable=True, default="Learner")
     auth_provider = Column(String(32), nullable=False, default="email")  # email | google
     google_sub = Column(String(255), unique=True, nullable=True)
@@ -112,3 +114,16 @@ class AuthToken(Base):
     created_at = Column(DateTime(timezone=True), default=utcnow, nullable=False)
 
     user = relationship("User", back_populates="tokens")
+
+
+class ExecutionLog(Base):
+    __tablename__ = "execution_logs"
+
+    id = Column(String(36), primary_key=True, default=new_uuid)
+    user_id = Column(String(36), ForeignKey("users.id", ondelete="SET NULL"), nullable=True, index=True)
+    actor_type = Column(String(16), nullable=False, default="guest")  # user | guest
+    language = Column(String(16), nullable=False)  # python | java
+    mode = Column(String(8), nullable=False, default="ws")  # rest | ws
+    exit_code = Column(Integer, nullable=False, default=0)
+    duration_ms = Column(Integer, nullable=False, default=0)
+    created_at = Column(DateTime(timezone=True), default=utcnow, nullable=False, index=True)

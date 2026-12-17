@@ -90,11 +90,11 @@ def test_safe_migration_preserves_existing_data():
     run_safe_migrations(eng)
     with eng.begin() as conn:
         cols = {row[1] for row in conn.execute(text("PRAGMA table_info(users)")).fetchall()}
-        assert "email_verified" in cols and "updated_at" in cols
+        assert {"email_verified", "updated_at", "role", "is_active"} <= cols
         fn_cols = {row[1] for row in conn.execute(text("PRAGMA table_info(file_nodes)")).fetchall()}
         assert {"object_key", "content_sha256", "content_size_bytes"} <= fn_cols
-        row = conn.execute(text("SELECT name, email FROM users WHERE id='u1'")).fetchone()
-        assert row == ("Legacy User", "legacy@example.com")
+        row = conn.execute(text("SELECT name, email, role, is_active FROM users WHERE id='u1'")).fetchone()
+        assert row == ("Legacy User", "legacy@example.com", "user", 1)
         fn_row = conn.execute(text("SELECT content, object_key FROM file_nodes WHERE id='n1'")).fetchone()
         assert fn_row == ("print(42)", None)
     eng.dispose()
@@ -1049,7 +1049,134 @@ def run_all_tests():
         assert restored_copy.exists() and restored_copy.stat().st_size > 0
         print("[PASS] Object storage lifecycle, immutable rename keys, error recovery, SQLite->S3 migration & backup/restore")
 
-        # 9. Account deletion & user prefix purge
+        # 9. RBAC: Server-side Admin Bootstrap, Role Separation, Anti-Escalation, User Activation/Deactivation & Execution Stats
+        # 9a. Normal registration ignores any forged role field and creates a standard 'user' account
+        with TestClient(app) as client_rbac_user, TestClient(app) as client_admin:
+            r_forged_reg = client_rbac_user.post(
+                "/api/auth/register",
+                json={
+                    "name": "Regular Dev",
+                    "email": "regular.rbac@gmail.com",
+                    "password": "UserPassword123",
+                    "role": "admin",
+                },
+            )
+            assert r_forged_reg.status_code == 201
+            assert r_forged_reg.json()["user"]["role"] == "user"
+            assert r_forged_reg.json()["user"]["is_active"] is True
+
+            # Normal user cannot self-escalate via /api/profile
+            r_prof_esc = client_rbac_user.patch(
+                "/api/profile",
+                headers=csrf_headers(client_rbac_user),
+                json={"name": "Regular Dev", "role": "admin"},
+            )
+            assert r_prof_esc.status_code == 200 and r_prof_esc.json()["role"] == "user"
+
+            # Normal user blocked (403) from all admin endpoints; unauthenticated gets 401
+            assert anon.get("/api/admin/dashboard").status_code == 401
+            assert client_rbac_user.get("/api/admin/dashboard").status_code == 403
+            assert client_rbac_user.get("/api/admin/users").status_code == 403
+            assert client_rbac_user.patch(
+                f"/api/admin/users/{r_forged_reg.json()['user']['id']}",
+                headers=csrf_headers(client_rbac_user),
+                json={"role": "admin"},
+            ).status_code == 403
+
+            # 9b. Idempotent bootstrap admin provisioning from server env
+            orig_adm_email = auth_mod.settings.bootstrap_admin_email
+            orig_adm_pw = auth_mod.settings.bootstrap_admin_password
+            orig_adm_name = auth_mod.settings.bootstrap_admin_name
+            auth_mod.settings.bootstrap_admin_email = "owner.admin@codz.dev"
+            auth_mod.settings.bootstrap_admin_password = "AdminStrongPassword!99"
+            auth_mod.settings.bootstrap_admin_name = "Codz Owner Admin"
+            try:
+                assert auth_mod.ensure_bootstrap_admin() is True
+                assert auth_mod.ensure_bootstrap_admin() is False  # idempotent on second run
+            finally:
+                auth_mod.settings.bootstrap_admin_email = orig_adm_email
+                auth_mod.settings.bootstrap_admin_password = orig_adm_pw
+                auth_mod.settings.bootstrap_admin_name = orig_adm_name
+
+            # Plain-text admin password is never stored in SQLite
+            with SessionLocal() as db:
+                adm_row = db.query(User).filter(User.email == "owner.admin@codz.dev").first()
+                assert adm_row is not None and adm_row.role == "admin" and adm_row.is_active is True
+                assert adm_row.password_hash != "AdminStrongPassword!99" and adm_row.password_hash.startswith("$2")
+                adm_id = adm_row.id
+
+            # Admin login + logout + re-login preserves admin role
+            r_adm_login = client_admin.post(
+                "/api/auth/login",
+                json={"email": "owner.admin@codz.dev", "password": "AdminStrongPassword!99"},
+            )
+            assert r_adm_login.status_code == 200 and r_adm_login.json()["user"]["role"] == "admin"
+            assert client_admin.post("/api/auth/logout", headers=csrf_headers(client_admin)).status_code == 200
+            assert client_admin.post(
+                "/api/auth/login",
+                json={"email": "owner.admin@codz.dev", "password": "AdminStrongPassword!99"},
+            ).status_code == 200
+            assert client_admin.get("/api/auth/me").json()["role"] == "admin"
+
+            # Admin dashboard returns real user counts, project counts, Python/Java run stats, and NO secrets
+            r_adm_dash = client_admin.get("/api/admin/dashboard")
+            assert r_adm_dash.status_code == 200
+            adm_dash = r_adm_dash.json()
+            assert "password_hash" not in str(adm_dash)
+            assert adm_dash["stats"]["total_users"] >= 3
+            assert adm_dash["stats"]["admin_users"] >= 1
+            assert adm_dash["stats"]["python_executions"] >= 1
+            assert adm_dash["stats"]["java_executions"] >= 1
+
+            # Admin cannot self-deactivate or self-demote
+            assert client_admin.patch(
+                f"/api/admin/users/{adm_id}",
+                headers=csrf_headers(client_admin),
+                json={"is_active": False},
+            ).status_code == 400
+            assert client_admin.patch(
+                f"/api/admin/users/{adm_id}",
+                headers=csrf_headers(client_admin),
+                json={"role": "user"},
+            ).status_code == 400
+
+            # Admin deactivates regular user -> immediately blocks user's active session AND login (403)
+            reg_uid = r_forged_reg.json()["user"]["id"]
+            r_deact = client_admin.patch(
+                f"/api/admin/users/{reg_uid}",
+                headers=csrf_headers(client_admin),
+                json={"is_active": False},
+            )
+            assert r_deact.status_code == 200 and r_deact.json()["is_active"] is False
+            assert client_rbac_user.get("/api/auth/me").status_code == 403
+            assert client_rbac_user.post(
+                "/api/auth/login",
+                json={"email": "regular.rbac@gmail.com", "password": "UserPassword123"},
+            ).status_code == 403
+
+            # Admin reactivates user -> user can log in again with preserved role 'user'
+            r_react = client_admin.patch(
+                f"/api/admin/users/{reg_uid}",
+                headers=csrf_headers(client_admin),
+                json={"is_active": True},
+            )
+            assert r_react.status_code == 200 and r_react.json()["is_active"] is True
+            r_relogin = client_rbac_user.post(
+                "/api/auth/login",
+                json={"email": "regular.rbac@gmail.com", "password": "UserPassword123"},
+            )
+            assert r_relogin.status_code == 200 and r_relogin.json()["user"]["role"] == "user"
+
+            # Clean up disposable RBAC test user
+            assert client_rbac_user.request(
+                "DELETE",
+                "/api/profile",
+                headers=csrf_headers(client_rbac_user),
+                json={"confirmation": "DELETE", "password": "UserPassword123"},
+            ).status_code == 200
+        print("[PASS] RBAC (bootstrap admin, role checks, 403 guard, anti-escalation, deactivate/reactivate, telemetry)")
+
+        # 10. Account deletion & user prefix purge
         with SessionLocal() as db:
             bob_id = db.query(User).filter(User.email == "bob@gmail.com").first().id
         r_del = client_b.request(

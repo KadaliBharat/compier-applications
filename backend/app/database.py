@@ -48,6 +48,8 @@ def run_safe_migrations(target_engine: Engine) -> None:
     expected_columns = {
         "users": {
             "email_verified": "BOOLEAN NOT NULL DEFAULT 0",
+            "role": "VARCHAR(16) NOT NULL DEFAULT 'user'",
+            "is_active": "BOOLEAN NOT NULL DEFAULT 1",
             "updated_at": "DATETIME",
         },
         "file_nodes": {
@@ -74,6 +76,12 @@ def run_safe_migrations(target_engine: Engine) -> None:
                     conn.execute(text(f"ALTER TABLE {table} ADD COLUMN {col_name} {col_def}"))
                     if col_name == "updated_at":
                         conn.execute(text(f"UPDATE {table} SET updated_at = created_at WHERE updated_at IS NULL"))
+        users_exists = conn.execute(
+            text("SELECT name FROM sqlite_master WHERE type='table' AND name='users'")
+        ).fetchone()
+        if users_exists:
+            conn.execute(text("CREATE INDEX IF NOT EXISTS ix_users_role ON users (role)"))
+            conn.execute(text("CREATE INDEX IF NOT EXISTS ix_users_is_active ON users (is_active)"))
         fn_exists = conn.execute(
             text("SELECT name FROM sqlite_master WHERE type='table' AND name='file_nodes'")
         ).fetchone()

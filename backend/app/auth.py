@@ -16,7 +16,7 @@ from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from .config import get_settings
-from .database import get_db
+from .database import SessionLocal, get_db
 from .models import AuthToken, FileNode, Project, User, UserSession, new_uuid
 from .storage import StorageError, build_object_key, get_storage_backend
 from .schemas import (
@@ -247,6 +247,11 @@ def _resolve_user_from_token(token: str, db: Session) -> tuple[User, Optional[Us
     user = db.query(User).filter(User.id == user_id).first()
     if not user:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="User not found")
+    if not getattr(user, "is_active", True):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="This account has been deactivated. Contact an administrator.",
+        )
 
     session_obj: Optional[UserSession] = None
     if jti:
@@ -276,6 +281,69 @@ def get_current_auth(
 
 def get_current_user(auth_ctx: tuple[User, Optional[UserSession]] = Depends(get_current_auth)) -> User:
     return auth_ctx[0]
+
+
+def require_admin(current_user: User = Depends(get_current_user)) -> User:
+    if (getattr(current_user, "role", "user") or "user") != "admin":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Administrator privileges are required.",
+        )
+    return current_user
+
+
+def ensure_bootstrap_admin(db: Optional[Session] = None) -> bool:
+    """Idempotently provision the initial admin account from server env variables."""
+    admin_email = (settings.bootstrap_admin_email or "").strip().lower()
+    if not admin_email:
+        return False
+
+    owns_session = db is None
+    sess = db or SessionLocal()
+    try:
+        existing = sess.query(User).filter(func.lower(User.email) == admin_email).first()
+        if existing:
+            changed = False
+            if (existing.role or "user") != "admin":
+                existing.role = "admin"
+                changed = True
+            if not existing.is_active:
+                existing.is_active = True
+                changed = True
+            if changed:
+                log_activity(sess, existing.id, "admin_bootstrapped", "Promoted configured bootstrap admin")
+                sess.commit()
+            return changed
+
+        raw_pwd = settings.bootstrap_admin_password or ""
+        if len(raw_pwd) < 8:
+            raise RuntimeError(
+                "BOOTSTRAP_ADMIN_PASSWORD must be at least 8 characters when provisioning a new admin account."
+            )
+        admin_name = (settings.bootstrap_admin_name or "Platform Admin").strip()[:120] or "Platform Admin"
+        admin_user = User(
+            name=admin_name,
+            username=unique_username(sess, admin_email.split("@")[0]),
+            email=admin_email,
+            password_hash=hash_password(raw_pwd),
+            email_verified=True,
+            role="admin",
+            is_active=True,
+            profession="Administrator",
+            auth_provider="email",
+        )
+        sess.add(admin_user)
+        sess.commit()
+        sess.refresh(admin_user)
+        try:
+            seed_starter_projects(sess, admin_user)
+        except Exception:
+            # Do not fail startup if optional storage for starter files is temporarily offline
+            sess.rollback()
+        return True
+    finally:
+        if owns_session:
+            sess.close()
 
 
 def get_user_from_websocket(websocket: WebSocket, db: Session) -> Optional[User]:
@@ -332,6 +400,8 @@ def register_with_email(body: EmailRegisterRequest, request: Request, response: 
         email=normalized_email,
         password_hash=hash_password(body.password),
         email_verified=False,
+        role="user",
+        is_active=True,
         profession=(body.profession or "Student / Developer").strip(),
         auth_provider="email",
     )
@@ -364,6 +434,11 @@ def login_with_email(body: EmailLoginRequest, request: Request, response: Respon
     user = db.query(User).filter(func.lower(User.email) == normalized_email).first()
     if not user or not user.password_hash or not verify_password(body.password, user.password_hash):
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid email or password")
+    if not getattr(user, "is_active", True):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="This account has been deactivated. Contact an administrator.",
+        )
 
     log_activity(db, user.id, "login", f"Signed in from {ip}")
     _, csrf_token = _create_session_and_cookies(response, request, db, user)
@@ -706,6 +781,8 @@ async def google_callback(
             user = existing_by_email
 
     if user:
+        if not getattr(user, "is_active", True):
+            return _error_redirect("account_disabled")
         user.google_sub = google_sub
         if email_verified:
             user.email_verified = True
@@ -723,6 +800,8 @@ async def google_callback(
             email=email,
             password_hash=None,
             email_verified=True,
+            role="user",
+            is_active=True,
             profession="Developer",
             auth_provider="google",
             google_sub=google_sub,

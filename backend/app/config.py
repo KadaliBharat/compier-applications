@@ -59,6 +59,11 @@ class Settings(BaseSettings):
     s3_sse_algorithm: str = "AES256"
     s3_kms_key_id: str = ""
 
+    # Server-Side Admin Bootstrap (idempotent on startup; never exposed via API)
+    bootstrap_admin_email: str = ""
+    bootstrap_admin_password: str = ""
+    bootstrap_admin_name: str = "Platform Admin"
+
     model_config = SettingsConfigDict(
         env_file=str(Path(__file__).resolve().parent.parent / ".env"),
         env_file_encoding="utf-8",

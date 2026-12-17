@@ -1,4 +1,4 @@
-import { AuthProviders, DashboardData, FileNode, Language, Project, User } from "./types";
+import { AdminDashboardData, AdminUserItem, AuthProviders, DashboardData, FileNode, Language, Project, User, UserRole } from "./types";
 
 let cachedCsrfToken = "";
 
@@ -276,6 +276,22 @@ export const api = {
       allow_guest_execution: boolean;
       require_auth_for_execution: boolean;
     }>("/api/runtime/info"),
+
+  // Admin RBAC endpoints
+  getAdminDashboard: (params?: { search?: string; role?: string; account_status?: string }) => {
+    const qs = new URLSearchParams();
+    if (params?.search) qs.set("search", params.search);
+    if (params?.role && params.role !== "all") qs.set("role", params.role);
+    if (params?.account_status && params.account_status !== "all") qs.set("account_status", params.account_status);
+    const suffix = qs.toString() ? `?${qs.toString()}` : "";
+    return request<AdminDashboardData>(`/api/admin/dashboard${suffix}`);
+  },
+
+  updateAdminUser: (userId: string, payload: { is_active?: boolean; role?: UserRole }) =>
+    request<AdminUserItem>(`/api/admin/users/${userId}`, {
+      method: "PATCH",
+      body: JSON.stringify(payload),
+    }),
 };
 
 export function getRunnerWsUrl(): string {

@@ -41,6 +41,8 @@ class UserOut(BaseModel):
     username: str
     email: Optional[str] = None
     email_verified: bool
+    role: Literal["user", "admin"] = "user"
+    is_active: bool = True
     profession: Optional[str] = None
     auth_provider: str
     avatar_url: Optional[str] = None
@@ -208,3 +210,58 @@ class SyncRunRequest(BaseModel):
     entry_file: str
     files: list[RunFileItem] = Field(..., max_length=200)
     stdin: str = ""
+
+
+# --- Admin RBAC Schemas ---
+
+class AdminPlatformStatsOut(BaseModel):
+    total_users: int
+    active_users: int
+    disabled_users: int
+    admin_users: int
+    total_projects: int
+    java_projects: int
+    python_projects: int
+    total_executions: int
+    python_executions: int
+    java_executions: int
+    failed_executions: int
+    executions_last_24h: int
+
+
+class AdminUserOut(BaseModel):
+    id: str
+    name: str
+    username: str
+    email: Optional[str] = None
+    role: Literal["user", "admin"]
+    is_active: bool
+    email_verified: bool
+    auth_provider: str
+    project_count: int = 0
+    execution_count: int = 0
+    created_at: datetime
+    updated_at: Optional[datetime] = None
+
+
+class AdminExecutionOut(BaseModel):
+    id: str
+    actor_type: str
+    username: Optional[str] = None
+    language: str
+    mode: str
+    exit_code: int
+    duration_ms: int
+    created_at: datetime
+
+
+class AdminDashboardResponse(BaseModel):
+    stats: AdminPlatformStatsOut
+    recent_registrations: list[AdminUserOut]
+    users: list[AdminUserOut]
+    recent_executions: list[AdminExecutionOut]
+
+
+class AdminUserUpdateRequest(BaseModel):
+    is_active: Optional[bool] = None
+    role: Optional[Literal["user", "admin"]] = None

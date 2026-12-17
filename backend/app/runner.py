@@ -19,6 +19,7 @@ from sqlalchemy.orm import Session
 from .auth import _resolve_user_from_token
 from .config import get_settings
 from .database import SessionLocal
+from .models import ExecutionLog
 from .schemas import SyncRunRequest
 from .security import check_rate_limit, client_ip, verify_csrf
 
@@ -530,7 +531,7 @@ async def run_sync(
     if not token and auth_header.lower().startswith("bearer "):
         token = auth_header[7:].strip()
     guest_sess = request.headers.get("x-codz-guest-id") or request.cookies.get("codz_guest")
-    is_guest, _ = _authorize_and_rate_limit_execution(token, client_ip(request), guest_sess)
+    is_guest, exec_user_id = _authorize_and_rate_limit_execution(token, client_ip(request), guest_sess)
 
     if len(body.files) > 200:
         raise HTTPException(status_code=400, detail="Too many files in workspace (max 200).")
@@ -614,11 +615,13 @@ async def run_sync(
                         targets = [entry_path]
 
                 if comp.returncode != 0:
+                    dur_ms = int((time.perf_counter() - started) * 1000)
+                    _record_execution_log(exec_user_id, is_guest, body.language, "rest", comp.returncode, dur_ms)
                     return {
                         "stdout": c_out.decode("utf-8", errors="replace"),
                         "stderr": c_err.decode("utf-8", errors="replace"),
                         "exit_code": comp.returncode,
-                        "duration_ms": int((time.perf_counter() - started) * 1000),
+                        "duration_ms": dur_ms,
                     }
 
                 main_cls, _ = _detect_java_main_class(workdir, body.entry_file, targets)
@@ -668,23 +671,56 @@ async def run_sync(
                 )
             except asyncio.TimeoutError:
                 _kill_process_tree(proc)
+                dur_ms = int((time.perf_counter() - started) * 1000)
+                _record_execution_log(exec_user_id, is_guest, body.language, "rest", 124, dur_ms)
                 return {
                     "stdout": "",
                     "stderr": f"[Runtime stage error] Execution timed out after {settings.exec_timeout_sec}s.",
                     "exit_code": 124,
-                    "duration_ms": int((time.perf_counter() - started) * 1000),
+                    "duration_ms": dur_ms,
                 }
 
+            dur_ms = int((time.perf_counter() - started) * 1000)
+            _record_execution_log(exec_user_id, is_guest, body.language, "rest", proc.returncode or 0, dur_ms)
             return {
                 "stdout": out_b[: settings.max_output_bytes].decode("utf-8", errors="replace"),
                 "stderr": err_b[: settings.max_output_bytes].decode("utf-8", errors="replace"),
                 "exit_code": proc.returncode,
-                "duration_ms": int((time.perf_counter() - started) * 1000),
+                "duration_ms": dur_ms,
             }
     except SandboxUnavailableError as exc:
         raise HTTPException(status_code=503, detail=f"[Sandbox error] {exc}")
     finally:
         _cleanup_workdir(workdir)
+
+
+def _record_execution_log(
+    user_id: Optional[str],
+    is_guest: bool,
+    language: str,
+    mode: str,
+    exit_code: int,
+    duration_ms: int,
+) -> None:
+    """Persist lightweight execution metrics without ever failing a compiler run."""
+    try:
+        db = SessionLocal()
+        try:
+            db.add(
+                ExecutionLog(
+                    user_id=user_id if not is_guest else None,
+                    actor_type="guest" if is_guest else "user",
+                    language="java" if language == "java" else "python",
+                    mode=mode,
+                    exit_code=int(exit_code),
+                    duration_ms=max(0, int(duration_ms)),
+                )
+            )
+            db.commit()
+        finally:
+            db.close()
+    except Exception:
+        pass
 
 
 @router.websocket("/ws/run")
@@ -696,7 +732,7 @@ async def ws_run(websocket: WebSocket):
             token = auth_header[7:].strip()
     guest_sess = websocket.cookies.get("codz_guest") or websocket.headers.get("x-codz-guest-id")
     try:
-        is_guest, _ = _authorize_and_rate_limit_execution(token, _extract_ws_ip(websocket), guest_sess)
+        is_guest, exec_user_id = _authorize_and_rate_limit_execution(token, _extract_ws_ip(websocket), guest_sess)
     except HTTPException as exc:
         if exc.status_code == status.HTTP_429_TOO_MANY_REQUESTS:
             reason = (
@@ -947,6 +983,7 @@ async def ws_run(websocket: WebSocket):
 
             duration_ms = int((time.perf_counter() - started) * 1000)
             exit_code = 124 if timed_out else (proc.returncode if proc.returncode is not None else 0)
+            _record_execution_log(exec_user_id, is_guest, language, "ws", exit_code, duration_ms)
             await send_evt("exit", code=exit_code, duration_ms=duration_ms)
 
     except SandboxUnavailableError as exc:
