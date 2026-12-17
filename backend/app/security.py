@@ -80,6 +80,7 @@ def log_activity(
     action: str,
     details: str,
     project_id: Optional[str] = None,
+    status: str = "success",
 ) -> None:
     db.add(
         ActivityLog(
@@ -87,6 +88,7 @@ def log_activity(
             project_id=project_id,
             action=action,
             details=details[:500],
+            status="failed" if status == "failed" else "success",
         )
     )
 

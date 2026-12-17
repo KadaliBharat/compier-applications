@@ -26,6 +26,8 @@ export interface AuthProviders {
   csrf_token?: string;
 }
 
+export type CodingPeriod = "today" | "7d" | "30d" | "1y" | "all";
+
 export interface ProfileStats {
   total_projects: number;
   java_projects: number;
@@ -33,6 +35,7 @@ export interface ProfileStats {
   total_files: number;
   total_folders: number;
   last_saved_project: string | null;
+  last_opened_project: string | null;
   last_active_at: string | null;
 }
 
@@ -47,12 +50,63 @@ export interface ProjectSummary {
   updated_at: string;
 }
 
+export interface SavedFileSummary {
+  id: string;
+  name: string;
+  path: string;
+  folder_path: string;
+  file_type: string;
+  project_id: string;
+  project_name: string;
+  project_language: Language;
+  size_bytes: number;
+  updated_at: string;
+}
+
+export interface SavedFolderSummary {
+  id: string;
+  name: string;
+  path: string;
+  project_id: string;
+  project_name: string;
+  project_language: Language;
+  updated_at: string;
+}
+
 export interface ActivityLogItem {
   id: string;
   action: string;
   project_id: string | null;
   details: string;
+  status: string;
   created_at: string;
+}
+
+export interface CodingBucket {
+  key: string;
+  label: string;
+  count: number;
+  python_count: number;
+  java_count: number;
+}
+
+export interface HeatmapDay {
+  date: string;
+  count: number;
+}
+
+export interface CodingActivitySummary {
+  timezone: string;
+  period: CodingPeriod;
+  date_range_label: string;
+  total_runs: number;
+  active_days_in_period: number;
+  all_time_runs: number;
+  total_active_days: number;
+  current_streak: number;
+  longest_streak: number;
+  buckets: CodingBucket[];
+  heatmap_days: HeatmapDay[];
 }
 
 export interface UserSessionItem {
@@ -69,7 +123,12 @@ export interface DashboardData {
   user: User;
   stats: ProfileStats;
   projects: ProjectSummary[];
+  total_projects_count: number;
+  saved_files: SavedFileSummary[];
+  saved_folders: SavedFolderSummary[];
   recent_activity: ActivityLogItem[];
+  total_activity_count: number;
+  coding_activity: CodingActivitySummary;
   active_sessions: UserSessionItem[];
 }
 
@@ -112,6 +171,7 @@ export interface AdminPlatformStats {
   python_executions: number;
   java_executions: number;
   failed_executions: number;
+  infra_failures: number;
   executions_last_24h: number;
 }
 
@@ -125,7 +185,11 @@ export interface AdminUserItem {
   email_verified: boolean;
   auth_provider: string;
   project_count: number;
+  java_projects: number;
+  python_projects: number;
   execution_count: number;
+  last_login_at: string | null;
+  last_activity_at: string | null;
   created_at: string;
   updated_at?: string | null;
 }
@@ -137,13 +201,60 @@ export interface AdminExecutionItem {
   language: string;
   mode: string;
   exit_code: number;
+  outcome: string;
   duration_ms: number;
   created_at: string;
+}
+
+export interface AdminAuthEventItem {
+  id: string;
+  user_id: string | null;
+  username: string | null;
+  email: string | null;
+  event_type: string;
+  success: boolean;
+  ip_address: string;
+  user_agent: string;
+  failure_reason: string | null;
+  created_at: string;
+}
+
+export interface AdminProjectOverviewItem {
+  id: string;
+  name: string;
+  language: Language;
+  owner_id: string;
+  owner_name: string;
+  owner_username: string;
+  file_count: number;
+  folder_count: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface AdminDailyExecBucket {
+  date: string;
+  label: string;
+  python_count: number;
+  java_count: number;
 }
 
 export interface AdminDashboardData {
   stats: AdminPlatformStats;
   recent_registrations: AdminUserItem[];
   users: AdminUserItem[];
+  total_users_matching: number;
+  recent_executions: AdminExecutionItem[];
+  recent_auth_events: AdminAuthEventItem[];
+  projects_overview: AdminProjectOverviewItem[];
+  execution_series: AdminDailyExecBucket[];
+}
+
+export interface AdminUserDetailData {
+  user: AdminUserItem;
+  projects: ProjectSummary[];
+  login_history: AdminAuthEventItem[];
+  has_login_history: boolean;
+  recent_activity: ActivityLogItem[];
   recent_executions: AdminExecutionItem[];
 }

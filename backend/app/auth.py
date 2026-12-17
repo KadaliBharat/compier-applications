@@ -17,7 +17,7 @@ from sqlalchemy.orm import Session
 
 from .config import get_settings
 from .database import SessionLocal, get_db
-from .models import AuthToken, FileNode, Project, User, UserSession, new_uuid
+from .models import AuthEvent, AuthToken, FileNode, Project, User, UserSession, new_uuid
 from .storage import StorageError, build_object_key, get_storage_backend
 from .schemas import (
     AuthResponse,
@@ -64,6 +64,30 @@ def _consume_oauth_nonce_once(nonce: str) -> bool:
             return False
         _consumed_oauth_nonces[nonce] = now + 700.0
         return True
+
+
+def _record_auth_event(
+    db: Session,
+    *,
+    user_id: Optional[str],
+    email: Optional[str],
+    event_type: str,
+    success: bool,
+    request: Request,
+    failure_reason: Optional[str] = None,
+) -> None:
+    """Persist structured login/logout/failed-login audit entry without passwords or tokens."""
+    db.add(
+        AuthEvent(
+            user_id=user_id,
+            email=(email or "").strip().lower()[:255] or None,
+            event_type=event_type,
+            success=bool(success),
+            ip_address=client_ip(request),
+            user_agent=(request.headers.get("user-agent") or "Unknown")[:255],
+            failure_reason=failure_reason[:120] if failure_reason else None,
+        )
+    )
 
 
 def hash_password(password: str) -> str:
@@ -433,20 +457,52 @@ def login_with_email(body: EmailLoginRequest, request: Request, response: Respon
     normalized_email = body.email.strip().lower()
     user = db.query(User).filter(func.lower(User.email) == normalized_email).first()
     if not user or not user.password_hash or not verify_password(body.password, user.password_hash):
+        _record_auth_event(
+            db,
+            user_id=user.id if user else None,
+            email=normalized_email,
+            event_type="login_failed",
+            success=False,
+            request=request,
+            failure_reason="Invalid credentials",
+        )
+        if user:
+            log_activity(db, user.id, "login_failed", "Unsuccessful sign-in attempt", status="failed")
+        db.commit()
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid email or password")
     if not getattr(user, "is_active", True):
+        _record_auth_event(
+            db,
+            user_id=user.id,
+            email=normalized_email,
+            event_type="login_failed",
+            success=False,
+            request=request,
+            failure_reason="Account disabled",
+        )
+        log_activity(db, user.id, "login_failed", "Sign-in blocked because account is deactivated", status="failed")
+        db.commit()
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="This account has been deactivated. Contact an administrator.",
         )
 
-    log_activity(db, user.id, "login", f"Signed in from {ip}")
+    _record_auth_event(
+        db,
+        user_id=user.id,
+        email=user.email,
+        event_type="login",
+        success=True,
+        request=request,
+    )
+    log_activity(db, user.id, "login", "Signed in to Codz")
     _, csrf_token = _create_session_and_cookies(response, request, db, user)
     return AuthResponse(user=UserOut.model_validate(user), csrf_token=csrf_token)
 
 
 @router.post("/logout")
 def logout(
+    request: Request,
     response: Response,
     auth_ctx: tuple[User, Optional[UserSession]] = Depends(get_current_auth),
     db: Session = Depends(get_db),
@@ -454,7 +510,15 @@ def logout(
     user, session_obj = auth_ctx
     if session_obj:
         session_obj.revoked_at = datetime.now(timezone.utc)
-    log_activity(db, user.id, "logout", "Signed out of session")
+    _record_auth_event(
+        db,
+        user_id=user.id,
+        email=user.email,
+        event_type="logout",
+        success=True,
+        request=request,
+    )
+    log_activity(db, user.id, "logout", "Signed out of Codz")
     db.commit()
     _clear_auth_cookies(response)
     return {"status": "logged_out"}
@@ -782,13 +846,31 @@ async def google_callback(
 
     if user:
         if not getattr(user, "is_active", True):
+            _record_auth_event(
+                db,
+                user_id=user.id,
+                email=user.email,
+                event_type="login_failed",
+                success=False,
+                request=request,
+                failure_reason="Account disabled",
+            )
+            db.commit()
             return _error_redirect("account_disabled")
         user.google_sub = google_sub
         if email_verified:
             user.email_verified = True
         if avatar_url and not user.avatar_url:
             user.avatar_url = avatar_url
-        log_activity(db, user.id, "login", "Signed in via Google OAuth")
+        _record_auth_event(
+            db,
+            user_id=user.id,
+            email=user.email,
+            event_type="google_login",
+            success=True,
+            request=request,
+        )
+        log_activity(db, user.id, "login", "Signed in via Google")
         db.commit()
     else:
         if not email or not email_verified:
@@ -811,6 +893,15 @@ async def google_callback(
         db.commit()
         db.refresh(user)
         seed_starter_projects(db, user)
+        _record_auth_event(
+            db,
+            user_id=user.id,
+            email=user.email,
+            event_type="google_login",
+            success=True,
+            request=request,
+        )
+        db.commit()
 
     redirect_resp = RedirectResponse(f"{frontend_base}/")
     redirect_resp.delete_cookie(OAUTH_STATE_COOKIE, path="/api/auth/google")

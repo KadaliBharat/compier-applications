@@ -19,7 +19,7 @@ from sqlalchemy.orm import Session
 from .auth import _resolve_user_from_token
 from .config import get_settings
 from .database import SessionLocal
-from .models import ExecutionLog
+from .models import ActivityLog, ExecutionLog
 from .schemas import SyncRunRequest
 from .security import check_rate_limit, client_ip, verify_csrf
 
@@ -616,7 +616,7 @@ async def run_sync(
 
                 if comp.returncode != 0:
                     dur_ms = int((time.perf_counter() - started) * 1000)
-                    _record_execution_log(exec_user_id, is_guest, body.language, "rest", comp.returncode, dur_ms)
+                    _record_execution_log(exec_user_id, is_guest, body.language, "rest", comp.returncode, dur_ms, outcome="compile_error")
                     return {
                         "stdout": c_out.decode("utf-8", errors="replace"),
                         "stderr": c_err.decode("utf-8", errors="replace"),
@@ -672,7 +672,7 @@ async def run_sync(
             except asyncio.TimeoutError:
                 _kill_process_tree(proc)
                 dur_ms = int((time.perf_counter() - started) * 1000)
-                _record_execution_log(exec_user_id, is_guest, body.language, "rest", 124, dur_ms)
+                _record_execution_log(exec_user_id, is_guest, body.language, "rest", 124, dur_ms, outcome="timeout")
                 return {
                     "stdout": "",
                     "stderr": f"[Runtime stage error] Execution timed out after {settings.exec_timeout_sec}s.",
@@ -681,7 +681,16 @@ async def run_sync(
                 }
 
             dur_ms = int((time.perf_counter() - started) * 1000)
-            _record_execution_log(exec_user_id, is_guest, body.language, "rest", proc.returncode or 0, dur_ms)
+            rc = proc.returncode or 0
+            _record_execution_log(
+                exec_user_id,
+                is_guest,
+                body.language,
+                "rest",
+                rc,
+                dur_ms,
+                outcome="completed" if rc == 0 else "runtime_error",
+            )
             return {
                 "stdout": out_b[: settings.max_output_bytes].decode("utf-8", errors="replace"),
                 "stderr": err_b[: settings.max_output_bytes].decode("utf-8", errors="replace"),
@@ -689,6 +698,7 @@ async def run_sync(
                 "duration_ms": dur_ms,
             }
     except SandboxUnavailableError as exc:
+        _record_execution_log(exec_user_id, is_guest, body.language, "rest", 1, 0, outcome="infra_error")
         raise HTTPException(status_code=503, detail=f"[Sandbox error] {exc}")
     finally:
         _cleanup_workdir(workdir)
@@ -701,21 +711,35 @@ def _record_execution_log(
     mode: str,
     exit_code: int,
     duration_ms: int,
+    *,
+    outcome: str = "completed",
 ) -> None:
     """Persist lightweight execution metrics without ever failing a compiler run."""
     try:
+        lang = "java" if language == "java" else "python"
         db = SessionLocal()
         try:
             db.add(
                 ExecutionLog(
                     user_id=user_id if not is_guest else None,
                     actor_type="guest" if is_guest else "user",
-                    language="java" if language == "java" else "python",
+                    language=lang,
                     mode=mode,
                     exit_code=int(exit_code),
+                    outcome=outcome,
                     duration_ms=max(0, int(duration_ms)),
                 )
             )
+            if user_id and not is_guest and outcome != "infra_error":
+                lang_label = "Java" if lang == "java" else "Python"
+                db.add(
+                    ActivityLog(
+                        user_id=user_id,
+                        action="code_executed",
+                        details=f"Ran {lang_label} code",
+                        status="success" if exit_code == 0 else "failed",
+                    )
+                )
             db.commit()
         finally:
             db.close()
@@ -869,7 +893,9 @@ async def ws_run(websocket: WebSocket):
                     await send_evt("stderr", data=c_err.decode("utf-8", errors="replace"))
 
                 if comp.returncode != 0:
-                    await send_evt("exit", code=comp.returncode, duration_ms=int((time.perf_counter() - started) * 1000))
+                    dur_ms = int((time.perf_counter() - started) * 1000)
+                    _record_execution_log(exec_user_id, is_guest, language, "ws", comp.returncode, dur_ms, outcome="compile_error")
+                    await send_evt("exit", code=comp.returncode, duration_ms=dur_ms)
                     return
 
                 main_cls, _ = _detect_java_main_class(workdir, entry_file, targets)
@@ -983,10 +1009,12 @@ async def ws_run(websocket: WebSocket):
 
             duration_ms = int((time.perf_counter() - started) * 1000)
             exit_code = 124 if timed_out else (proc.returncode if proc.returncode is not None else 0)
-            _record_execution_log(exec_user_id, is_guest, language, "ws", exit_code, duration_ms)
+            outcome = "timeout" if timed_out else ("completed" if exit_code == 0 else "runtime_error")
+            _record_execution_log(exec_user_id, is_guest, language, "ws", exit_code, duration_ms, outcome=outcome)
             await send_evt("exit", code=exit_code, duration_ms=duration_ms)
 
     except SandboxUnavailableError as exc:
+        _record_execution_log(exec_user_id, is_guest, init_msg.get("language", "python") if "init_msg" in locals() else "python", "ws", 1, 0, outcome="infra_error")
         await send_evt("stderr", data=f"[Sandbox error] {exc}\n")
         await send_evt("exit", code=1, duration_ms=0)
     except WebSocketDisconnect:

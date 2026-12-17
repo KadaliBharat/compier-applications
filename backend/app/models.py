@@ -81,9 +81,24 @@ class ActivityLog(Base):
     project_id = Column(String(36), ForeignKey("projects.id", ondelete="SET NULL"), nullable=True, index=True)
     action = Column(String(64), nullable=False)
     details = Column(String(512), nullable=False, default="")
+    status = Column(String(16), nullable=False, default="success")  # success | failed
     created_at = Column(DateTime(timezone=True), default=utcnow, nullable=False, index=True)
 
     user = relationship("User", back_populates="activities")
+
+
+class AuthEvent(Base):
+    __tablename__ = "auth_events"
+
+    id = Column(String(36), primary_key=True, default=new_uuid)
+    user_id = Column(String(36), ForeignKey("users.id", ondelete="SET NULL"), nullable=True, index=True)
+    email = Column(String(255), nullable=True, index=True)
+    event_type = Column(String(32), nullable=False, index=True)  # login | login_failed | logout | google_login | session_revoked
+    success = Column(Boolean, nullable=False, default=True)
+    ip_address = Column(String(64), nullable=False, default="unknown")
+    user_agent = Column(String(255), nullable=False, default="Unknown")
+    failure_reason = Column(String(120), nullable=True)
+    created_at = Column(DateTime(timezone=True), default=utcnow, nullable=False, index=True)
 
 
 class UserSession(Base):
@@ -121,9 +136,11 @@ class ExecutionLog(Base):
 
     id = Column(String(36), primary_key=True, default=new_uuid)
     user_id = Column(String(36), ForeignKey("users.id", ondelete="SET NULL"), nullable=True, index=True)
+    project_id = Column(String(36), nullable=True, index=True)
     actor_type = Column(String(16), nullable=False, default="guest")  # user | guest
     language = Column(String(16), nullable=False)  # python | java
     mode = Column(String(8), nullable=False, default="ws")  # rest | ws
     exit_code = Column(Integer, nullable=False, default=0)
+    outcome = Column(String(24), nullable=False, default="completed")  # completed | compile_error | runtime_error | timeout | infra_error
     duration_ms = Column(Integer, nullable=False, default=0)
     created_at = Column(DateTime(timezone=True), default=utcnow, nullable=False, index=True)

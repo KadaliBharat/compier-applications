@@ -1,4 +1,16 @@
-import { AdminDashboardData, AdminUserItem, AuthProviders, DashboardData, FileNode, Language, Project, User, UserRole } from "./types";
+import {
+  AdminDashboardData,
+  AdminUserDetailData,
+  AdminUserItem,
+  AuthProviders,
+  CodingPeriod,
+  DashboardData,
+  FileNode,
+  Language,
+  Project,
+  User,
+  UserRole,
+} from "./types";
 
 let cachedCsrfToken = "";
 
@@ -180,7 +192,22 @@ export const api = {
   getGoogleAuthUrl: () => request<{ auth_url: string }>("/api/auth/google/login"),
 
   // Profile & Dashboard
-  getDashboard: () => request<DashboardData>("/api/profile/dashboard"),
+  getDashboard: (params?: {
+    period?: CodingPeriod;
+    tz?: string;
+    last_project_id?: string | null;
+    activity_page?: number;
+    activity_limit?: number;
+  }) => {
+    const qs = new URLSearchParams();
+    if (params?.period) qs.set("period", params.period);
+    if (params?.tz) qs.set("tz", params.tz);
+    if (params?.last_project_id) qs.set("last_project_id", params.last_project_id);
+    if (params?.activity_page) qs.set("activity_page", String(params.activity_page));
+    if (params?.activity_limit) qs.set("activity_limit", String(params.activity_limit));
+    const suffix = qs.toString() ? `?${qs.toString()}` : "";
+    return request<DashboardData>(`/api/profile/dashboard${suffix}`);
+  },
 
   updateProfile: (payload: {
     name?: string;
@@ -278,14 +305,27 @@ export const api = {
     }>("/api/runtime/info"),
 
   // Admin RBAC endpoints
-  getAdminDashboard: (params?: { search?: string; role?: string; account_status?: string }) => {
+  getAdminDashboard: (params?: {
+    search?: string;
+    role?: string;
+    account_status?: string;
+    sort_by?: string;
+    page?: number;
+    limit?: number;
+  }) => {
     const qs = new URLSearchParams();
     if (params?.search) qs.set("search", params.search);
     if (params?.role && params.role !== "all") qs.set("role", params.role);
     if (params?.account_status && params.account_status !== "all") qs.set("account_status", params.account_status);
+    if (params?.sort_by) qs.set("sort_by", params.sort_by);
+    if (params?.page) qs.set("page", String(params.page));
+    if (params?.limit) qs.set("limit", String(params.limit));
     const suffix = qs.toString() ? `?${qs.toString()}` : "";
     return request<AdminDashboardData>(`/api/admin/dashboard${suffix}`);
   },
+
+  getAdminUserDetails: (userId: string) =>
+    request<AdminUserDetailData>(`/api/admin/users/${userId}/details`),
 
   updateAdminUser: (userId: string, payload: { is_active?: boolean; role?: UserRole }) =>
     request<AdminUserItem>(`/api/admin/users/${userId}`, {

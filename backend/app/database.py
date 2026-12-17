@@ -57,6 +57,13 @@ def run_safe_migrations(target_engine: Engine) -> None:
             "content_sha256": "VARCHAR(64)",
             "content_size_bytes": "INTEGER",
         },
+        "activity_logs": {
+            "status": "VARCHAR(16) NOT NULL DEFAULT 'success'",
+        },
+        "execution_logs": {
+            "project_id": "VARCHAR(36)",
+            "outcome": "VARCHAR(24) NOT NULL DEFAULT 'completed'",
+        },
     }
 
     with target_engine.begin() as conn:
@@ -87,3 +94,21 @@ def run_safe_migrations(target_engine: Engine) -> None:
         ).fetchone()
         if fn_exists:
             conn.execute(text("CREATE INDEX IF NOT EXISTS ix_file_nodes_object_key ON file_nodes (object_key)"))
+        conn.execute(
+            text(
+                "CREATE TABLE IF NOT EXISTS auth_events ("
+                "id VARCHAR(36) PRIMARY KEY, "
+                "user_id VARCHAR(36), "
+                "email VARCHAR(255), "
+                "event_type VARCHAR(32) NOT NULL, "
+                "success BOOLEAN NOT NULL DEFAULT 1, "
+                "ip_address VARCHAR(64) NOT NULL DEFAULT 'unknown', "
+                "user_agent VARCHAR(255) NOT NULL DEFAULT 'Unknown', "
+                "failure_reason VARCHAR(120), "
+                "created_at DATETIME NOT NULL)"
+            )
+        )
+        conn.execute(text("CREATE INDEX IF NOT EXISTS ix_auth_events_user_id ON auth_events (user_id)"))
+        conn.execute(text("CREATE INDEX IF NOT EXISTS ix_auth_events_email ON auth_events (email)"))
+        conn.execute(text("CREATE INDEX IF NOT EXISTS ix_auth_events_event_type ON auth_events (event_type)"))
+        conn.execute(text("CREATE INDEX IF NOT EXISTS ix_auth_events_created_at ON auth_events (created_at)"))

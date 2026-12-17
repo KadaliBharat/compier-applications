@@ -31,7 +31,7 @@ import sys  # noqa: E402
 from app.config import Settings  # noqa: E402
 from app.database import SessionLocal, run_safe_migrations  # noqa: E402
 from app.main import app  # noqa: E402
-from app.models import AuthToken, FileNode, Project, User, new_uuid  # noqa: E402
+from app.models import ActivityLog, AuthEvent, AuthToken, ExecutionLog, FileNode, Project, User, new_uuid  # noqa: E402
 from app.security import hash_token, reset_rate_limits  # noqa: E402
 from app.storage import (  # noqa: E402
     LocalStorageBackend,
@@ -87,18 +87,53 @@ def test_safe_migration_preserves_existing_data():
                 "VALUES ('n1', 'p1', 'main.py', 'main.py', 0, 'print(42)', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')"
             )
         )
+        conn.execute(
+            text(
+                "CREATE TABLE activity_logs ("
+                "id TEXT PRIMARY KEY, user_id TEXT NOT NULL, event_type TEXT NOT NULL, "
+                "description TEXT NOT NULL, project_id TEXT, file_path TEXT, created_at DATETIME NOT NULL)"
+            )
+        )
+        conn.execute(
+            text(
+                "INSERT INTO activity_logs (id, user_id, event_type, description, created_at) "
+                "VALUES ('a1', 'u1', 'project_created', 'Created legacy project', '2026-01-01T00:00:00Z')"
+            )
+        )
+        conn.execute(
+            text(
+                "CREATE TABLE execution_logs ("
+                "id TEXT PRIMARY KEY, user_id TEXT, client_ip TEXT NOT NULL, "
+                "language TEXT NOT NULL, exit_code INTEGER NOT NULL, duration_ms INTEGER NOT NULL, "
+                "created_at DATETIME NOT NULL)"
+            )
+        )
+        conn.execute(
+            text(
+                "INSERT INTO execution_logs (id, user_id, client_ip, language, exit_code, duration_ms, created_at) "
+                "VALUES ('e1', 'u1', '127.0.0.1', 'python', 0, 45, '2026-01-01T00:00:00Z')"
+            )
+        )
     run_safe_migrations(eng)
     with eng.begin() as conn:
         cols = {row[1] for row in conn.execute(text("PRAGMA table_info(users)")).fetchall()}
         assert {"email_verified", "updated_at", "role", "is_active"} <= cols
         fn_cols = {row[1] for row in conn.execute(text("PRAGMA table_info(file_nodes)")).fetchall()}
         assert {"object_key", "content_sha256", "content_size_bytes"} <= fn_cols
+        al_cols = {row[1] for row in conn.execute(text("PRAGMA table_info(activity_logs)")).fetchall()}
+        assert "status" in al_cols
+        el_cols = {row[1] for row in conn.execute(text("PRAGMA table_info(execution_logs)")).fetchall()}
+        assert {"project_id", "outcome"} <= el_cols
+        tables = {row[0] for row in conn.execute(text("SELECT name FROM sqlite_master WHERE type='table'")).fetchall()}
+        assert "auth_events" in tables
         row = conn.execute(text("SELECT name, email, role, is_active FROM users WHERE id='u1'")).fetchone()
         assert row == ("Legacy User", "legacy@example.com", "user", 1)
         fn_row = conn.execute(text("SELECT content, object_key FROM file_nodes WHERE id='n1'")).fetchone()
         assert fn_row == ("print(42)", None)
+        assert conn.execute(text("SELECT status FROM activity_logs WHERE id='a1'")).fetchone() == ("success",)
+        assert conn.execute(text("SELECT outcome FROM execution_logs WHERE id='e1'")).fetchone() == ("completed",)
     eng.dispose()
-    print("[PASS] Safe SQLite schema migration preserves existing users and legacy FileNode rows")
+    print("[PASS] Safe SQLite schema migration preserves existing users, legacy FileNode, ActivityLog, and ExecutionLog rows")
 
 
 def test_storage_adapters_and_s3_client():
@@ -1174,7 +1209,96 @@ def run_all_tests():
                 headers=csrf_headers(client_rbac_user),
                 json={"confirmation": "DELETE", "password": "UserPassword123"},
             ).status_code == 200
-        print("[PASS] RBAC (bootstrap admin, role checks, 403 guard, anti-escalation, deactivate/reactivate, telemetry)")
+
+            # 9c. User Coding Activity Heatmap, Period Filters, Saved Files/Folders, and Admin Login History Analytics
+            # Failed login should create AuthEvent('login_failed') without recording a code run
+            r_bad_pw = client_admin.post(
+                "/api/auth/login",
+                headers={"User-Agent": "Mozilla/5.0 Chrome/124.0 Windows NT 10.0"},
+                json={"email": "alice@gmail.com", "password": "WrongPassword!99"},
+            )
+            assert r_bad_pw.status_code == 401
+
+            # Check Alice dashboard stats: saved_files/folders clean of S3 keys, coding_activity across periods
+            with SessionLocal() as db:
+                infra_run = ExecutionLog(
+                    user_id=alice_id,
+                    actor_type="user",
+                    mode="rest",
+                    language="python",
+                    exit_code=1,
+                    duration_ms=10,
+                    outcome="infra_error",
+                )
+                db.add(infra_run)
+                db.commit()
+                pre_alice_runs = (
+                    db.query(ExecutionLog)
+                    .filter(ExecutionLog.user_id == alice_id, ExecutionLog.outcome != "infra_error")
+                    .count()
+                )
+                assert pre_alice_runs >= 1
+
+            for period in ("today", "7d", "30d", "1y", "all"):
+                r_pd = client_a.get(f"/api/profile/dashboard?period={period}&tz=Asia/Kolkata&activity_limit=10")
+                assert r_pd.status_code == 200
+                pd = r_pd.json()
+                assert "object_key" not in str(pd["saved_files"])
+                assert "s3://" not in str(pd["saved_files"])
+                assert pd["stats"]["total_files"] == len(pd["saved_files"]) or len(pd["saved_files"]) > 0
+                ca = pd["coding_activity"]
+                assert ca["period"] == period
+                assert ca["timezone"] == "Asia/Kolkata"
+                assert len(ca["heatmap_days"]) >= 365
+                assert ca["total_active_days"] >= 1
+                assert ca["active_days_in_period"] >= 1
+                assert ca["current_streak"] >= 1
+                assert ca["longest_streak"] >= 1
+                assert ca["all_time_runs"] == pre_alice_runs  # Excludes login/auth events AND infra_error runs!
+
+            # Normal user must receive 403 for admin user detail endpoint
+            assert client_a.get(f"/api/admin/users/{alice_id}/details").status_code == 403
+
+            # Admin dashboard includes enriched user stats, recent_auth_events, projects_overview, execution_series
+            r_adm_full = client_admin.get("/api/admin/dashboard?sort_by=last_login&sort_dir=desc")
+            assert r_adm_full.status_code == 200
+            adm_full = r_adm_full.json()
+            assert len(adm_full["execution_series"]) == 14
+            assert len(adm_full["recent_auth_events"]) >= 2
+            assert "password" not in str(adm_full["recent_auth_events"]).lower()
+            assert len(adm_full["projects_overview"]) >= 1
+
+            # Admin user detail shows login_history (with failed login + device summary) & projects
+            r_alice_detail = client_admin.get(f"/api/admin/users/{alice_id}/details")
+            assert r_alice_detail.status_code == 200
+            ad = r_alice_detail.json()
+            assert ad["has_login_history"] is True
+            assert any(ev["event_type"] == "login_failed" and ev["success"] is False for ev in ad["login_history"])
+            assert len(ad["projects"]) >= 1
+
+            # Account created without AuthEvent rows reports has_login_history=False cleanly
+            with SessionLocal() as db:
+                no_hist_u = User(
+                    id=new_uuid(),
+                    name="Legacy Historical User",
+                    username="legacyhist",
+                    email="legacyhist@example.com",
+                    password_hash="not-used",
+                    auth_provider="email",
+                    role="user",
+                    is_active=True,
+                )
+                db.add(no_hist_u)
+                db.commit()
+                no_hist_uid = no_hist_u.id
+            r_no_hist = client_admin.get(f"/api/admin/users/{no_hist_uid}/details")
+            assert r_no_hist.status_code == 200
+            assert r_no_hist.json()["has_login_history"] is False
+            assert r_no_hist.json()["login_history"] == []
+            with SessionLocal() as db:
+                db.query(User).filter(User.id == no_hist_uid).delete()
+                db.commit()
+        print("[PASS] RBAC, Coding Activity heatmap/periods, Saved Files/Folders, and Admin Login History Analytics")
 
         # 10. Account deletion & user prefix purge
         with SessionLocal() as db:

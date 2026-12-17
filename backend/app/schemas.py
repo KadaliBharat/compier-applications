@@ -78,6 +78,7 @@ class ProfileStatsOut(BaseModel):
     total_files: int
     total_folders: int
     last_saved_project: Optional[str] = None
+    last_opened_project: Optional[str] = None
     last_active_at: Optional[datetime] = None
 
 
@@ -92,14 +93,65 @@ class ProjectSummaryOut(BaseModel):
     updated_at: datetime
 
 
+class SavedFileSummaryOut(BaseModel):
+    id: str
+    name: str
+    path: str
+    folder_path: str
+    file_type: str
+    project_id: str
+    project_name: str
+    project_language: Literal["java", "python"]
+    size_bytes: int
+    updated_at: datetime
+
+
+class SavedFolderSummaryOut(BaseModel):
+    id: str
+    name: str
+    path: str
+    project_id: str
+    project_name: str
+    project_language: Literal["java", "python"]
+    updated_at: datetime
+
+
 class ActivityLogOut(BaseModel):
     id: str
     action: str
     project_id: Optional[str] = None
     details: str
+    status: str = "success"
     created_at: datetime
 
     model_config = {"from_attributes": True}
+
+
+class CodingBucketOut(BaseModel):
+    key: str
+    label: str
+    count: int
+    python_count: int = 0
+    java_count: int = 0
+
+
+class HeatmapDayOut(BaseModel):
+    date: str
+    count: int
+
+
+class CodingActivitySummaryOut(BaseModel):
+    timezone: str
+    period: Literal["today", "7d", "30d", "1y", "all"]
+    date_range_label: str
+    total_runs: int
+    active_days_in_period: int
+    all_time_runs: int
+    total_active_days: int
+    current_streak: int
+    longest_streak: int
+    buckets: list[CodingBucketOut]
+    heatmap_days: list[HeatmapDayOut]
 
 
 class SessionOut(BaseModel):
@@ -116,7 +168,12 @@ class DashboardResponse(BaseModel):
     user: UserOut
     stats: ProfileStatsOut
     projects: list[ProjectSummaryOut]
+    total_projects_count: int = 0
+    saved_files: list[SavedFileSummaryOut] = []
+    saved_folders: list[SavedFolderSummaryOut] = []
     recent_activity: list[ActivityLogOut]
+    total_activity_count: int = 0
+    coding_activity: CodingActivitySummaryOut
     active_sessions: list[SessionOut]
 
 
@@ -226,6 +283,7 @@ class AdminPlatformStatsOut(BaseModel):
     python_executions: int
     java_executions: int
     failed_executions: int
+    infra_failures: int = 0
     executions_last_24h: int
 
 
@@ -239,7 +297,11 @@ class AdminUserOut(BaseModel):
     email_verified: bool
     auth_provider: str
     project_count: int = 0
+    java_projects: int = 0
+    python_projects: int = 0
     execution_count: int = 0
+    last_login_at: Optional[datetime] = None
+    last_activity_at: Optional[datetime] = None
     created_at: datetime
     updated_at: Optional[datetime] = None
 
@@ -251,14 +313,61 @@ class AdminExecutionOut(BaseModel):
     language: str
     mode: str
     exit_code: int
+    outcome: str = "completed"
     duration_ms: int
     created_at: datetime
+
+
+class AdminAuthEventOut(BaseModel):
+    id: str
+    user_id: Optional[str] = None
+    username: Optional[str] = None
+    email: Optional[str] = None
+    event_type: str
+    success: bool
+    ip_address: str
+    user_agent: str
+    failure_reason: Optional[str] = None
+    created_at: datetime
+
+
+class AdminProjectOverviewOut(BaseModel):
+    id: str
+    name: str
+    language: Literal["java", "python"]
+    owner_id: str
+    owner_name: str
+    owner_username: str
+    file_count: int
+    folder_count: int
+    created_at: datetime
+    updated_at: datetime
+
+
+class AdminDailyExecBucketOut(BaseModel):
+    date: str
+    label: str
+    python_count: int
+    java_count: int
 
 
 class AdminDashboardResponse(BaseModel):
     stats: AdminPlatformStatsOut
     recent_registrations: list[AdminUserOut]
     users: list[AdminUserOut]
+    total_users_matching: int = 0
+    recent_executions: list[AdminExecutionOut]
+    recent_auth_events: list[AdminAuthEventOut] = []
+    projects_overview: list[AdminProjectOverviewOut] = []
+    execution_series: list[AdminDailyExecBucketOut] = []
+
+
+class AdminUserDetailResponse(BaseModel):
+    user: AdminUserOut
+    projects: list[ProjectSummaryOut]
+    login_history: list[AdminAuthEventOut]
+    has_login_history: bool
+    recent_activity: list[ActivityLogOut]
     recent_executions: list[AdminExecutionOut]
 
 

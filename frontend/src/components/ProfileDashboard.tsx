@@ -1,18 +1,15 @@
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useState } from "react";
 import {
   Activity,
   AlertTriangle,
   ArrowLeft,
-  BarChart3,
   CheckCircle2,
   Clock,
   FileCode2,
   Folder,
   FolderKanban,
-  FolderPlus,
   KeyRound,
   LayoutDashboard,
-  LogIn,
   LogOut,
   Mail,
   Monitor,
@@ -24,11 +21,17 @@ import {
   Shield,
   Sparkles,
   Trash2,
-  UploadCloud,
-  User as UserIcon,
 } from "lucide-react";
 import { api } from "../api";
-import { ActivityLogItem, DashboardData, Language, ProjectSummary, User } from "../types";
+import { CodingPeriod, DashboardData, Language, ProjectSummary, User } from "../types";
+import {
+  detectBrowserTimezone,
+  formatActivityItem,
+  formatLocalDateTime,
+  formatRelativeTime,
+  summarizeDevice,
+} from "../utils/activityLabels";
+import { CodingHeatmap } from "./CodingHeatmap";
 import { BrandLogo } from "./ui/BrandLogo";
 import {
   Avatar,
@@ -40,11 +43,12 @@ import {
   evaluatePasswordStrength,
 } from "./ui/Primitives";
 
-export type DashboardTab = "overview" | "projects" | "activity" | "settings" | "security";
+export type DashboardTab = "overview" | "projects" | "files" | "activity" | "settings" | "security";
 
 interface ProfileDashboardProps {
   initialTab?: DashboardTab;
   currentUser: User;
+  lastOpenedProjectId?: string | null;
   isDark: boolean;
   fontSize: number;
   onToggleTheme: () => void;
@@ -60,88 +64,19 @@ interface ProfileDashboardProps {
   onAccountDeleted: () => void;
 }
 
-function parseUtcDate(iso?: string | null): Date | null {
-  if (!iso) return null;
-  const hasTz = /(?:Z|[+-]\d{2}:?\d{2})$/i.test(iso);
-  const d = new Date(hasTz ? iso : `${iso}Z`);
-  return Number.isNaN(d.getTime()) ? null : d;
-}
-
-function formatDate(iso?: string | null): string {
-  const d = parseUtcDate(iso);
-  if (!d) return "—";
-  return d.toLocaleString(undefined, {
-    month: "short",
-    day: "numeric",
-    year: "numeric",
-    hour: "2-digit",
-    minute: "2-digit",
-  });
-}
-
-function formatRelative(iso?: string | null): string {
-  const d = parseUtcDate(iso);
-  if (!d) return "";
-  const diffSec = Math.max(0, Math.floor((Date.now() - d.getTime()) / 1000));
-  if (diffSec < 60) return "just now";
-  if (diffSec < 3600) return `${Math.floor(diffSec / 60)}m ago`;
-  if (diffSec < 86400) return `${Math.floor(diffSec / 3600)}h ago`;
-  return `${Math.floor(diffSec / 86400)}d ago`;
-}
-
 function pluralize(count: number, noun: string): string {
   return `${count} ${noun}${count === 1 ? "" : "s"}`;
 }
 
-function summarizeUserAgent(ua: string): string {
-  if (!ua) return "Unknown Device";
-  const browser = ua.includes("Edg")
-    ? "Edge"
-    : ua.includes("Chrome")
-    ? "Chrome"
-    : ua.includes("Firefox")
-    ? "Firefox"
-    : ua.includes("Safari")
-    ? "Safari"
-    : "Browser";
-  const os = ua.includes("Windows")
-    ? "Windows"
-    : ua.includes("Mac")
-    ? "macOS"
-    : ua.includes("Linux")
-    ? "Linux"
-    : ua.includes("Android")
-    ? "Android"
-    : "Device";
-  return `${browser} on ${os}`;
-}
-
-function activityMeta(action: string): { icon: React.ReactNode; tone: string } {
-  switch (action) {
-    case "project_created":
-    case "guest_imported":
-      return { icon: <FolderPlus className="h-3.5 w-3.5 text-indigo-400" />, tone: "bg-indigo-500/15 border-indigo-500/30" };
-    case "file_created":
-    case "file_saved":
-      return { icon: <FileCode2 className="h-3.5 w-3.5 text-emerald-400" />, tone: "bg-emerald-500/15 border-emerald-500/30" };
-    case "folder_created":
-      return { icon: <Folder className="h-3.5 w-3.5 text-amber-400" />, tone: "bg-amber-500/15 border-amber-500/30" };
-    case "bulk_upload":
-      return { icon: <UploadCloud className="h-3.5 w-3.5 text-cyan-400" />, tone: "bg-cyan-500/15 border-cyan-500/30" };
-    case "login":
-    case "account_created":
-      return { icon: <LogIn className="h-3.5 w-3.5 text-violet-400" />, tone: "bg-violet-500/15 border-violet-500/30" };
-    case "node_deleted":
-    case "project_deleted":
-      return { icon: <Trash2 className="h-3.5 w-3.5 text-rose-400" />, tone: "bg-rose-500/15 border-rose-500/30" };
-    default:
-      return { icon: <Activity className="h-3.5 w-3.5 text-slate-400" />, tone: "bg-white/[0.06] border-white/10" };
-  }
+function formatBytes(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  return `${(bytes / 1024).toFixed(1)} KB`;
 }
 
 export const ProfileDashboard: React.FC<ProfileDashboardProps> = ({
   initialTab = "overview",
   currentUser,
+  lastOpenedProjectId,
   isDark,
   fontSize,
   onToggleTheme,
@@ -156,16 +91,31 @@ export const ProfileDashboard: React.FC<ProfileDashboardProps> = ({
   onLogout,
   onAccountDeleted,
 }) => {
+  const browserTz = useMemo(() => detectBrowserTimezone(), []);
   const [tab, setTab] = useState<DashboardTab>(initialTab);
+  const [period, setPeriod] = useState<CodingPeriod>("7d");
+  const [activityPage, setActivityPage] = useState(1);
+  const activityLimit = 25;
+
   const [data, setData] = useState<DashboardData | null>(null);
   const [loading, setLoading] = useState(true);
+  const [periodLoading, setPeriodLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
 
-  // Projects filters
+  // Projects filters & pagination
   const [search, setSearch] = useState("");
   const [langFilter, setLangFilter] = useState<"all" | Language>("all");
   const [sortBy, setSortBy] = useState<"updated" | "created" | "name">("updated");
+  const [projectsPage, setProjectsPage] = useState(1);
+  const projectsPerPage = 9;
+
+  // Saved Files & Folders view filters
+  const [filesSubTab, setFilesSubTab] = useState<"files" | "folders">("files");
+  const [filesSearch, setFilesSearch] = useState("");
+  const [filesProjectFilter, setFilesProjectFilter] = useState<string>("all");
+
+  // Modals
   const [newProjOpen, setNewProjOpen] = useState(false);
   const [newProjName, setNewProjName] = useState("");
   const [newProjLang, setNewProjLang] = useState<Language>("python");
@@ -191,26 +141,41 @@ export const ProfileDashboard: React.FC<ProfileDashboardProps> = ({
     setTab(initialTab);
   }, [initialTab]);
 
-  const loadDashboard = async () => {
-    setLoading(true);
-    setError(null);
-    try {
-      const res = await api.getDashboard();
-      setData(res);
-      setEditName(res.user.name);
-      setEditUsername(res.user.username);
-      setEditProfession(res.user.profession || "");
-      setEditAvatar(res.user.avatar_url || "");
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to load dashboard");
-    } finally {
-      setLoading(false);
-    }
-  };
+  const loadDashboard = useCallback(
+    async (opts?: { silent?: boolean }) => {
+      if (opts?.silent) {
+        setPeriodLoading(true);
+      } else {
+        setLoading(true);
+      }
+      setError(null);
+      try {
+        const res = await api.getDashboard({
+          period,
+          tz: browserTz,
+          last_project_id: lastOpenedProjectId || undefined,
+          activity_page: activityPage,
+          activity_limit: activityLimit,
+        });
+        setData(res);
+        setEditName(res.user.name);
+        setEditUsername(res.user.username);
+        setEditProfession(res.user.profession || "");
+        setEditAvatar(res.user.avatar_url || "");
+      } catch (err) {
+        setError(err instanceof Error ? err.message : "Failed to load My Dashboard");
+      } finally {
+        setLoading(false);
+        setPeriodLoading(false);
+      }
+    },
+    [period, browserTz, lastOpenedProjectId, activityPage]
+  );
 
   useEffect(() => {
-    loadDashboard();
-  }, []);
+    loadDashboard({ silent: Boolean(data) });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [period, activityPage]);
 
   const flash = (msg: string) => {
     setStatusMsg(msg);
@@ -229,29 +194,37 @@ export const ProfileDashboard: React.FC<ProfileDashboardProps> = ({
       });
   }, [data, langFilter, search, sortBy]);
 
-  // Real 7-day coding activity counts derived strictly from ActivityLog timestamps
-  const activitySeries = useMemo(() => {
-    const days: { key: string; label: string; count: number }[] = [];
-    for (let i = 6; i >= 0; i--) {
-      const d = new Date();
-      d.setDate(d.getDate() - i);
-      const key = d.toISOString().slice(0, 10);
-      const label = d.toLocaleDateString(undefined, { weekday: "short" });
-      days.push({ key, label, count: 0 });
-    }
-    if (data?.recent_activity) {
-      const map = new Map(days.map((d) => [d.key, d]));
-      for (const act of data.recent_activity) {
-        const parsed = parseUtcDate(act.created_at);
-        if (!parsed) continue;
-        const dayKey = parsed.toISOString().slice(0, 10);
-        const bucket = map.get(dayKey);
-        if (bucket) bucket.count += 1;
-      }
-    }
-    const maxCount = Math.max(1, ...days.map((d) => d.count));
-    return { days, maxCount };
-  }, [data]);
+  const totalProjPages = Math.max(1, Math.ceil(filteredProjects.length / projectsPerPage));
+  const pagedProjects = filteredProjects.slice(
+    (projectsPage - 1) * projectsPerPage,
+    projectsPage * projectsPerPage
+  );
+
+  const filteredFiles = useMemo(() => {
+    if (!data) return [];
+    const q = filesSearch.trim().toLowerCase();
+    return data.saved_files.filter(
+      (f) =>
+        (filesProjectFilter === "all" || f.project_id === filesProjectFilter) &&
+        (!q ||
+          f.name.toLowerCase().includes(q) ||
+          f.path.toLowerCase().includes(q) ||
+          f.project_name.toLowerCase().includes(q))
+    );
+  }, [data, filesSearch, filesProjectFilter]);
+
+  const filteredFolders = useMemo(() => {
+    if (!data) return [];
+    const q = filesSearch.trim().toLowerCase();
+    return data.saved_folders.filter(
+      (d) =>
+        (filesProjectFilter === "all" || d.project_id === filesProjectFilter) &&
+        (!q ||
+          d.name.toLowerCase().includes(q) ||
+          d.path.toLowerCase().includes(q) ||
+          d.project_name.toLowerCase().includes(q))
+    );
+  }, [data, filesSearch, filesProjectFilter]);
 
   const handleSaveProfile = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -265,7 +238,7 @@ export const ProfileDashboard: React.FC<ProfileDashboardProps> = ({
         avatar_url: editAvatar.trim(),
       });
       onUserUpdated(updated);
-      await loadDashboard();
+      await loadDashboard({ silent: true });
       flash("Profile updated.");
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to update profile");
@@ -295,8 +268,8 @@ export const ProfileDashboard: React.FC<ProfileDashboardProps> = ({
       await api.changePassword(curPw, newPw);
       setCurPw("");
       setNewPw("");
-      await loadDashboard();
-      flash("Password updated and other active sessions revoked.");
+      await loadDashboard({ silent: true });
+      flash("Password updated and other active sessions signed out.");
     } catch (err) {
       setError(err instanceof Error ? err.message : "Password change failed");
     }
@@ -308,7 +281,7 @@ export const ProfileDashboard: React.FC<ProfileDashboardProps> = ({
       const res = await api.resendVerification();
       flash(res.message);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to send verification");
+      setError(err instanceof Error ? err.message : "Failed to send verification email");
     }
   };
 
@@ -318,7 +291,7 @@ export const ProfileDashboard: React.FC<ProfileDashboardProps> = ({
     try {
       await api.verifyEmail(verifyTokenInput.trim());
       setVerifyTokenInput("");
-      await loadDashboard();
+      await loadDashboard({ silent: true });
       flash("Email verified!");
     } catch (err) {
       setError(err instanceof Error ? err.message : "Verification failed");
@@ -328,10 +301,10 @@ export const ProfileDashboard: React.FC<ProfileDashboardProps> = ({
   const handleRevokeSession = async (sessionId: string) => {
     try {
       await api.revokeSession(sessionId);
-      await loadDashboard();
-      flash("Session revoked.");
+      await loadDashboard({ silent: true });
+      flash("Session signed out.");
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to revoke session");
+      setError(err instanceof Error ? err.message : "Failed to sign out session");
     }
   };
 
@@ -347,14 +320,16 @@ export const ProfileDashboard: React.FC<ProfileDashboardProps> = ({
   };
 
   const navItems: { id: DashboardTab; label: string; icon: React.ReactNode }[] = [
-    { id: "overview", label: "Overview", icon: <LayoutDashboard className="h-4 w-4" /> },
+    { id: "overview", label: "My Dashboard", icon: <LayoutDashboard className="h-4 w-4" /> },
     { id: "projects", label: "My Projects", icon: <FolderKanban className="h-4 w-4" /> },
-    { id: "activity", label: "Recent Activity", icon: <Activity className="h-4 w-4" /> },
+    { id: "files", label: "Files & Folders", icon: <FileCode2 className="h-4 w-4" /> },
+    { id: "activity", label: "Coding Activity", icon: <Activity className="h-4 w-4" /> },
     { id: "settings", label: "Account Settings", icon: <Settings className="h-4 w-4" /> },
     { id: "security", label: "Security & Sessions", icon: <Shield className="h-4 w-4" /> },
   ];
 
   const pwStrength = evaluatePasswordStrength(newPw);
+  const totalActivityPages = data ? Math.max(1, Math.ceil(data.total_activity_count / activityLimit)) : 1;
 
   return (
     <div className="min-h-screen bg-[#07090e] text-slate-100 flex flex-col">
@@ -368,7 +343,7 @@ export const ProfileDashboard: React.FC<ProfileDashboardProps> = ({
           <div className="h-5 w-px bg-white/10 hidden sm:block" />
           <div className="hidden sm:flex items-center gap-2">
             <BrandLogo size="sm" />
-            <span className="text-xs text-slate-400">/ Developer Dashboard</span>
+            <span className="text-xs text-slate-400">/ My Dashboard</span>
           </div>
         </div>
 
@@ -392,10 +367,15 @@ export const ProfileDashboard: React.FC<ProfileDashboardProps> = ({
               <span className="hidden sm:inline">Admin Dashboard</span>
             </Button>
           )}
-          <Button variant="secondary" size="sm" onClick={loadDashboard} title="Refresh data">
+          <Button variant="secondary" size="sm" onClick={() => loadDashboard()} title="Refresh data">
             <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />
           </Button>
-          <Button variant="secondary" size="sm" onClick={onLogout} className="hover:border-rose-500/40 hover:text-rose-300">
+          <Button
+            variant="secondary"
+            size="sm"
+            onClick={onLogout}
+            className="hover:border-rose-500/40 hover:text-rose-300"
+          >
             <LogOut className="h-3.5 w-3.5" />
             <span className="hidden sm:inline">Logout</span>
           </Button>
@@ -425,6 +405,15 @@ export const ProfileDashboard: React.FC<ProfileDashboardProps> = ({
                 </button>
               );
             })}
+            <div className="hidden lg:block my-1.5 border-t border-white/[0.07]" />
+            <button
+              type="button"
+              onClick={onLogout}
+              className="hidden lg:flex items-center gap-2.5 rounded-xl px-3.5 py-2.5 text-xs font-medium text-rose-400 hover:bg-rose-500/10 transition-all"
+            >
+              <LogOut className="h-4 w-4" />
+              <span>Logout</span>
+            </button>
           </div>
         </aside>
 
@@ -454,10 +443,10 @@ export const ProfileDashboard: React.FC<ProfileDashboardProps> = ({
             </div>
           ) : (
             <>
-              {/* OVERVIEW */}
+              {/* MY DASHBOARD OVERVIEW */}
               {tab === "overview" && (
                 <div className="space-y-5 animate-fade-in">
-                  {/* Hero Gradient Banner */}
+                  {/* Profile Hero Banner */}
                   <div className="relative overflow-hidden rounded-3xl border border-white/10 bg-gradient-to-br from-indigo-950/60 via-[#0f131d] to-cyan-950/35 p-6 sm:p-7 shadow-2xl">
                     <div className="bg-dev-grid absolute inset-0 opacity-40 pointer-events-none" />
                     <div className="relative z-10 flex flex-col sm:flex-row sm:items-center justify-between gap-5">
@@ -478,11 +467,10 @@ export const ProfileDashboard: React.FC<ProfileDashboardProps> = ({
                             )}
                           </div>
                           <p className="text-xs text-slate-300 mt-1">
-                            {data.user.email || "No email"} · {data.user.profession || "Developer"} ·{" "}
-                            <span className="uppercase text-indigo-300">{data.user.auth_provider}</span>
+                            {data.user.email || "No email"} · {data.user.profession || "Developer"}
                           </p>
                           <p className="text-[11px] text-slate-400 mt-1">
-                            Member since {formatDate(data.user.created_at)}
+                            Member since {formatLocalDateTime(data.user.created_at, browserTz)}
                           </p>
                         </div>
                       </div>
@@ -500,140 +488,159 @@ export const ProfileDashboard: React.FC<ProfileDashboardProps> = ({
                     </div>
                   </div>
 
-                  {/* 5 KPI Cards */}
+                  {/* 5 Clickable Summary Cards */}
                   <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3">
                     {[
                       {
                         label: "Total Projects",
                         value: data.stats.total_projects,
-                        sub: "Cloud workspaces",
+                        sub: "Total projects created.",
                         icon: <FolderKanban className="h-4 w-4 text-indigo-400" />,
                         accent: "from-indigo-500/20 to-transparent border-t-indigo-500/60",
+                        onClick: () => {
+                          setLangFilter("all");
+                          setProjectsPage(1);
+                          setTab("projects");
+                        },
                       },
                       {
                         label: "Java Projects",
                         value: data.stats.java_projects,
-                        sub: "OpenJDK 21",
+                        sub: "Java workspaces saved.",
                         icon: <span className="text-xs font-bold text-amber-400">J</span>,
                         accent: "from-amber-500/20 to-transparent border-t-amber-500/60",
+                        onClick: () => {
+                          setLangFilter("java");
+                          setProjectsPage(1);
+                          setTab("projects");
+                        },
                       },
                       {
                         label: "Python Projects",
                         value: data.stats.python_projects,
-                        sub: "Python 3",
+                        sub: "Python workspaces saved.",
                         icon: <span className="text-xs font-bold text-cyan-400">Py</span>,
                         accent: "from-cyan-500/20 to-transparent border-t-cyan-500/60",
+                        onClick: () => {
+                          setLangFilter("python");
+                          setProjectsPage(1);
+                          setTab("projects");
+                        },
                       },
                       {
                         label: "Saved Files",
                         value: data.stats.total_files,
-                        sub: "Persisted in DB",
+                        sub: "Saved securely to your account.",
                         icon: <FileCode2 className="h-4 w-4 text-emerald-400" />,
                         accent: "from-emerald-500/20 to-transparent border-t-emerald-500/60",
+                        onClick: () => {
+                          setFilesSubTab("files");
+                          setTab("files");
+                        },
                       },
                       {
-                        label: "Saved Folders",
+                        label: "Folders",
                         value: data.stats.total_folders,
-                        sub: "Nested dirs",
+                        sub: "Folders inside your projects.",
                         icon: <Folder className="h-4 w-4 text-violet-400" />,
                         accent: "from-violet-500/20 to-transparent border-t-violet-500/60",
+                        onClick: () => {
+                          setFilesSubTab("folders");
+                          setTab("files");
+                        },
                       },
                     ].map((s) => (
-                      <SurfaceCard key={s.label} hover className={`p-4 border-t-2 ${s.accent}`}>
-                        <div className="flex items-center justify-between">
-                          <span className="text-[11px] font-medium text-slate-400">{s.label}</span>
-                          <div className="flex h-7 w-7 items-center justify-center rounded-lg bg-white/[0.05]">
-                            {s.icon}
+                      <button
+                        key={s.label}
+                        type="button"
+                        onClick={s.onClick}
+                        className="text-left focus:outline-none group"
+                      >
+                        <SurfaceCard
+                          hover
+                          className={`p-4 border-t-2 h-full ${s.accent} group-hover:border-indigo-400/50`}
+                        >
+                          <div className="flex items-center justify-between">
+                            <span className="text-[11px] font-medium text-slate-400">{s.label}</span>
+                            <div className="flex h-7 w-7 items-center justify-center rounded-lg bg-white/[0.05]">
+                              {s.icon}
+                            </div>
                           </div>
-                        </div>
-                        <div className="text-2xl font-extrabold text-white mt-2 tabular-nums">
-                          {s.value}
-                        </div>
-                        <div className="text-[10px] text-slate-500 mt-0.5">{s.sub}</div>
-                      </SurfaceCard>
+                          <div className="text-2xl font-extrabold text-white mt-2 tabular-nums">
+                            {s.value}
+                          </div>
+                          <div className="text-[10px] text-slate-400 mt-0.5">{s.sub}</div>
+                        </SurfaceCard>
+                      </button>
                     ))}
                   </div>
 
-                  {/* Genuine 7-Day Activity Chart + Quick Actions */}
-                  <div className="grid grid-cols-1 lg:grid-cols-3 gap-5">
-                    <SurfaceCard className="lg:col-span-2 p-5">
-                      <div className="flex items-center justify-between mb-4">
-                        <div className="flex items-center gap-2">
-                          <BarChart3 className="h-4 w-4 text-indigo-400" />
-                          <h2 className="text-sm font-semibold text-white">7-Day Coding Activity</h2>
-                        </div>
-                        <span className="text-[11px] text-slate-500">
-                          Based on recorded database events
-                        </span>
-                      </div>
-                      <div className="h-32 flex items-end justify-between gap-2 pt-4">
-                        {activitySeries.days.map((d) => {
-                          const pct = d.count === 0 ? 6 : Math.max(14, Math.round((d.count / activitySeries.maxCount) * 100));
-                          return (
-                            <div key={d.key} className="flex-1 flex flex-col items-center gap-1.5 h-full justify-end">
-                              <span className="text-[10px] text-slate-400 tabular-nums">
-                                {d.count > 0 ? d.count : ""}
-                              </span>
-                              <div className="w-full max-w-[36px] flex-1 flex items-end">
-                                <div
-                                  style={{ height: `${pct}%` }}
-                                  title={`${d.key}: ${d.count} actions`}
-                                  className={`w-full rounded-t-lg transition-all duration-300 ${
-                                    d.count > 0
-                                      ? "bg-gradient-to-t from-indigo-600 to-cyan-400 shadow-glow"
-                                      : "bg-white/[0.06]"
-                                  }`}
-                                />
-                              </div>
-                              <span className="text-[10px] text-slate-500">{d.label}</span>
-                            </div>
-                          );
-                        })}
-                      </div>
-                    </SurfaceCard>
+                  {/* Coding Activity Heatmap + Period Chart */}
+                  <CodingHeatmap
+                    activity={data.coding_activity}
+                    onChangePeriod={(p) => setPeriod(p)}
+                    loading={periodLoading}
+                  />
 
-                    <SurfaceCard className="p-5 flex flex-col justify-between gap-3">
+                  {/* Quick Launch + Recent Projects & Latest Activity */}
+                  <div className="grid grid-cols-1 lg:grid-cols-3 gap-5">
+                    <SurfaceCard className="p-5 flex flex-col justify-between gap-4">
                       <div>
-                        <div className="flex items-center gap-2 mb-2">
+                        <div className="flex items-center gap-2 mb-3">
                           <Sparkles className="h-4 w-4 text-cyan-400" />
                           <h2 className="text-sm font-semibold text-white">Quick Launch</h2>
                         </div>
-                        <p className="text-xs text-slate-400">
-                          Last saved:{" "}
-                          <span className="text-slate-200 font-medium">
-                            {data.stats.last_saved_project || "None yet"}
-                          </span>
-                        </p>
-                        <p className="text-[11px] text-slate-500 mt-0.5">
-                          Last active: {formatRelative(data.stats.last_active_at) || "—"}
-                        </p>
+                        <div className="space-y-2 text-xs">
+                          <div className="rounded-xl border border-white/[0.07] bg-white/[0.02] px-3 py-2">
+                            <div className="text-[10px] uppercase tracking-wider text-slate-500">
+                              Last opened project
+                            </div>
+                            <div className="font-medium text-slate-100 mt-0.5 truncate">
+                              {data.stats.last_opened_project || "None yet"}
+                            </div>
+                          </div>
+                          <div className="rounded-xl border border-white/[0.07] bg-white/[0.02] px-3 py-2">
+                            <div className="text-[10px] uppercase tracking-wider text-slate-500">
+                              Last saved project
+                            </div>
+                            <div className="font-medium text-slate-100 mt-0.5 truncate">
+                              {data.stats.last_saved_project || "None yet"}
+                            </div>
+                            <div className="text-[10px] text-slate-500 mt-0.5">
+                              Active {formatRelativeTime(data.stats.last_active_at) || "—"}
+                            </div>
+                          </div>
+                        </div>
                       </div>
-                      <div className="space-y-2 pt-2">
-                        <Button
-                          variant="primary"
-                          size="sm"
-                          className="w-full"
-                          onClick={onBackToIde}
-                        >
+                      <div className="space-y-2">
+                        <Button variant="primary" size="sm" className="w-full" onClick={onBackToIde}>
                           Open Active Workspace
                         </Button>
-                        <Button
-                          variant="secondary"
-                          size="sm"
-                          className="w-full"
-                          onClick={() => {
-                            setNewProjLang("java");
-                            setNewProjOpen(true);
-                          }}
-                        >
-                          + New Java Project
-                        </Button>
+                        <div className="grid grid-cols-2 gap-2">
+                          <Button
+                            variant="secondary"
+                            size="sm"
+                            onClick={() => {
+                              setNewProjLang("java");
+                              setNewProjOpen(true);
+                            }}
+                          >
+                            + New Java
+                          </Button>
+                          <Button
+                            variant="secondary"
+                            size="sm"
+                            onClick={() => {
+                              setNewProjLang("python");
+                              setNewProjOpen(true);
+                            }}
+                          >
+                            + New Python
+                          </Button>
+                        </div>
                       </div>
                     </SurfaceCard>
-                  </div>
 
-                  {/* Recent Projects + Recent Activity */}
-                  <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
                     <SurfaceCard className="p-5">
                       <div className="flex items-center justify-between mb-3">
                         <h2 className="text-sm font-semibold text-white">Recent Projects</h2>
@@ -649,7 +656,7 @@ export const ProfileDashboard: React.FC<ProfileDashboardProps> = ({
                         {data.projects.slice(0, 4).map((p) => (
                           <div
                             key={p.id}
-                            className="flex items-center justify-between rounded-xl border border-white/[0.07] bg-white/[0.02] hover:bg-white/[0.05] px-3.5 py-2.5 transition"
+                            className="flex items-center justify-between rounded-xl border border-white/[0.07] bg-white/[0.02] hover:bg-white/[0.05] px-3 py-2.5 transition"
                           >
                             <div className="min-w-0 pr-3">
                               <div className="flex items-center gap-2">
@@ -658,50 +665,66 @@ export const ProfileDashboard: React.FC<ProfileDashboardProps> = ({
                                 </Badge>
                                 <span className="text-xs font-semibold text-white truncate">{p.name}</span>
                               </div>
-                              <div className="text-[11px] text-slate-500 mt-1">
-                                {pluralize(p.file_count, "file")} · {pluralize(p.folder_count, "folder")} · {formatRelative(p.updated_at)}
+                              <div className="text-[11px] text-slate-400 mt-1">
+                                {pluralize(p.file_count, "file")} · {pluralize(p.folder_count, "folder")} ·{" "}
+                                {formatRelativeTime(p.updated_at)}
                               </div>
                             </div>
                             <Button variant="secondary" size="xs" onClick={() => onOpenProject(p.id)}>
-                              Open
+                              Open Project
                             </Button>
                           </div>
                         ))}
                         {data.projects.length === 0 && (
-                          <p className="text-xs text-slate-500 py-6 text-center">No projects yet.</p>
+                          <div className="py-8 text-center space-y-2">
+                            <p className="text-xs text-slate-400">You have no projects yet.</p>
+                            <Button variant="primary" size="xs" onClick={() => setNewProjOpen(true)}>
+                              Create your first project
+                            </Button>
+                          </div>
                         )}
                       </div>
                     </SurfaceCard>
 
                     <SurfaceCard className="p-5">
                       <div className="flex items-center justify-between mb-3">
-                        <h2 className="text-sm font-semibold text-white">Latest Activity</h2>
+                        <h2 className="text-sm font-semibold text-white">Recent Activity</h2>
                         <button
                           type="button"
                           onClick={() => setTab("activity")}
                           className="text-xs text-indigo-400 hover:text-indigo-300"
                         >
-                          Timeline →
+                          View All Activity →
                         </button>
                       </div>
                       <div className="space-y-2">
                         {data.recent_activity.slice(0, 5).map((a) => {
-                          const meta = activityMeta(a.action);
+                          const meta = formatActivityItem(a.action, a.details, a.status);
                           return (
                             <div
                               key={a.id}
-                              className="flex items-center gap-3 rounded-xl border border-white/[0.06] bg-white/[0.02] px-3 py-2 text-xs"
+                              className="flex items-start gap-2.5 rounded-xl border border-white/[0.06] bg-white/[0.02] px-3 py-2 text-xs"
                             >
-                              <div className={`flex h-7 w-7 items-center justify-center rounded-lg border shrink-0 ${meta.tone}`}>
+                              <div
+                                className={`flex h-7 w-7 items-center justify-center rounded-lg border shrink-0 mt-0.5 ${meta.tone}`}
+                              >
                                 {meta.icon}
                               </div>
                               <div className="min-w-0 flex-1">
-                                <div className="text-slate-200 truncate">{a.details}</div>
-                                <div className="text-[10px] text-slate-500">{formatRelative(a.created_at)}</div>
+                                <div className="font-medium text-white truncate">{meta.title}</div>
+                                <div className="text-[11px] text-slate-400 truncate">{meta.description}</div>
+                                <div className="text-[10px] text-slate-500 mt-0.5">
+                                  {formatRelativeTime(a.created_at)} · {formatLocalDateTime(a.created_at, browserTz)}
+                                </div>
                               </div>
                             </div>
                           );
                         })}
+                        {data.recent_activity.length === 0 && (
+                          <p className="text-xs text-slate-500 py-8 text-center">
+                            Your coding and project activity will appear here.
+                          </p>
+                        )}
                       </div>
                     </SurfaceCard>
                   </div>
@@ -713,15 +736,35 @@ export const ProfileDashboard: React.FC<ProfileDashboardProps> = ({
                 <div className="space-y-5 animate-fade-in">
                   <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                     <div>
-                      <h2 className="text-lg font-bold text-white tracking-tight">My Cloud Projects</h2>
+                      <h2 className="text-lg font-bold text-white tracking-tight">My Projects</h2>
                       <p className="text-xs text-slate-400">
-                        Manage your Java and Python workspaces stored permanently in SQLite.
+                        {pluralize(data.stats.total_projects, "project")} saved securely to your account.
                       </p>
                     </div>
-                    <Button variant="primary" size="sm" onClick={() => setNewProjOpen(true)}>
-                      <Plus className="h-4 w-4" />
-                      Create New Project
-                    </Button>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <Button
+                        variant="secondary"
+                        size="sm"
+                        onClick={() => {
+                          setNewProjLang("java");
+                          setNewProjOpen(true);
+                        }}
+                      >
+                        <Plus className="h-3.5 w-3.5 text-amber-400" />
+                        New Java Project
+                      </Button>
+                      <Button
+                        variant="primary"
+                        size="sm"
+                        onClick={() => {
+                          setNewProjLang("python");
+                          setNewProjOpen(true);
+                        }}
+                      >
+                        <Plus className="h-3.5 w-3.5" />
+                        New Python Project
+                      </Button>
+                    </div>
                   </div>
 
                   {/* Filter Bar */}
@@ -730,9 +773,12 @@ export const ProfileDashboard: React.FC<ProfileDashboardProps> = ({
                       <Search className="absolute left-3.5 top-2.5 h-4 w-4 text-slate-500" />
                       <input
                         type="text"
-                        placeholder="Search workspaces..."
+                        placeholder="Search your projects..."
                         value={search}
-                        onChange={(e) => setSearch(e.target.value)}
+                        onChange={(e) => {
+                          setSearch(e.target.value);
+                          setProjectsPage(1);
+                        }}
                         className="w-full rounded-xl border border-white/10 bg-white/[0.03] pl-10 pr-3 py-2 text-xs text-white placeholder-slate-500 focus:border-indigo-500 focus:outline-none"
                       />
                     </div>
@@ -741,7 +787,10 @@ export const ProfileDashboard: React.FC<ProfileDashboardProps> = ({
                         <button
                           key={f}
                           type="button"
-                          onClick={() => setLangFilter(f)}
+                          onClick={() => {
+                            setLangFilter(f);
+                            setProjectsPage(1);
+                          }}
                           className={`px-3 py-1 rounded-lg font-medium capitalize transition ${
                             langFilter === f ? "bg-indigo-600 text-white" : "text-slate-400 hover:text-white"
                           }`}
@@ -755,30 +804,29 @@ export const ProfileDashboard: React.FC<ProfileDashboardProps> = ({
                       onChange={(e) => setSortBy(e.target.value as "updated" | "created" | "name")}
                       className="rounded-xl border border-white/10 bg-[#0f131d] px-3 py-2 text-xs text-slate-200 focus:outline-none"
                     >
-                      <option value="updated">Recently Modified</option>
-                      <option value="created">Newest Created</option>
+                      <option value="updated">Recently Updated</option>
+                      <option value="created">Recently Created</option>
                       <option value="name">Name (A-Z)</option>
                     </select>
                   </div>
 
                   {/* Cards Grid */}
                   <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
-                    {filteredProjects.map((p) => {
+                    {pagedProjects.map((p) => {
                       const isJava = p.language === "java";
                       return (
                         <SurfaceCard key={p.id} hover className="overflow-hidden flex flex-col justify-between">
-                          {/* Language Visual Banner */}
                           <div
-                            className={`h-20 px-4 py-3 flex items-start justify-between relative overflow-hidden ${
+                            className={`h-16 px-4 py-3 flex items-center justify-between ${
                               isJava
                                 ? "bg-gradient-to-br from-amber-600/25 via-orange-950/40 to-[#0f131d]"
                                 : "bg-gradient-to-br from-cyan-600/25 via-indigo-950/40 to-[#0f131d]"
                             }`}
                           >
                             <Badge tone={isJava ? "amber" : "cyan"}>
-                              {isJava ? "Java 21" : "Python 3"}
+                              {isJava ? "JAVA" : "PYTHON"}
                             </Badge>
-                            <span className="font-mono text-[10px] text-slate-400 bg-black/30 px-2 py-0.5 rounded-md">
+                            <span className="font-mono text-[10px] text-slate-300 bg-black/30 px-2 py-0.5 rounded-md">
                               {p.entry_file}
                             </span>
                           </div>
@@ -786,30 +834,29 @@ export const ProfileDashboard: React.FC<ProfileDashboardProps> = ({
                           <div className="p-4 flex-1 flex flex-col justify-between gap-4">
                             <div>
                               <h3 className="text-sm font-bold text-white truncate">{p.name}</h3>
-                              <div className="flex items-center gap-3 mt-2 text-[11px] text-slate-400">
-                                <span className="flex items-center gap-1">
-                                  <FileCode2 className="h-3.5 w-3.5 text-emerald-400" /> {pluralize(p.file_count, "file")}
+                              <div className="flex items-center gap-2 mt-2 text-xs text-slate-300">
+                                <span className="font-semibold text-[11px] uppercase text-slate-400">
+                                  {p.language.toUpperCase()}
                                 </span>
-                                <span className="flex items-center gap-1">
-                                  <Folder className="h-3.5 w-3.5 text-indigo-400" /> {pluralize(p.folder_count, "folder")}
-                                </span>
+                                <span className="text-slate-600">|</span>
+                                <span>{pluralize(p.file_count, "file")}</span>
+                                <span className="text-slate-600">|</span>
+                                <span>{pluralize(p.folder_count, "folder")}</span>
                               </div>
-                              <div className="mt-2 space-y-0.5 text-[10px] text-slate-500">
-                                <div className="flex items-center gap-1">
-                                  <Clock className="h-3 w-3" /> Updated {formatDate(p.updated_at)}
-                                </div>
-                                <div>Created {formatDate(p.created_at)}</div>
+                              <div className="mt-2.5 text-[11px] text-slate-400 flex items-center gap-1.5">
+                                <Clock className="h-3 w-3 shrink-0" />
+                                <span>Last updated: {formatLocalDateTime(p.updated_at, browserTz)}</span>
                               </div>
                             </div>
 
                             <div className="flex items-center justify-between pt-3 border-t border-white/[0.07]">
                               <Button variant="primary" size="xs" onClick={() => onOpenProject(p.id)}>
-                                Open in IDE
+                                Open Project
                               </Button>
                               <div className="flex items-center gap-1">
                                 <button
                                   type="button"
-                                  title="Rename"
+                                  title="Rename project"
                                   onClick={() => {
                                     setRenamingProj(p);
                                     setRenameVal(p.name);
@@ -820,7 +867,7 @@ export const ProfileDashboard: React.FC<ProfileDashboardProps> = ({
                                 </button>
                                 <button
                                   type="button"
-                                  title="Delete"
+                                  title="Delete project"
                                   onClick={() => setDeletingProj(p)}
                                   className="p-1.5 rounded-lg text-slate-400 hover:bg-rose-500/20 hover:text-rose-400"
                                 >
@@ -832,60 +879,294 @@ export const ProfileDashboard: React.FC<ProfileDashboardProps> = ({
                         </SurfaceCard>
                       );
                     })}
-                    {filteredProjects.length === 0 && (
+                    {pagedProjects.length === 0 && (
                       <SurfaceCard className="col-span-full p-10 text-center space-y-3">
                         <FolderKanban className="h-8 w-8 text-slate-500 mx-auto" />
-                        <p className="text-sm font-medium text-slate-300">No matching projects found</p>
+                        <p className="text-sm font-medium text-slate-300">No projects found</p>
                         <p className="text-xs text-slate-500">
-                          Adjust your search or create a new Java/Python workspace.
+                          Try clearing your search filter or create a new Java or Python project.
                         </p>
                       </SurfaceCard>
                     )}
                   </div>
+
+                  {totalProjPages > 1 && (
+                    <div className="flex items-center justify-between text-xs text-slate-400 pt-1">
+                      <span>
+                        Page {projectsPage} of {totalProjPages}
+                      </span>
+                      <div className="flex items-center gap-2">
+                        <Button
+                          variant="secondary"
+                          size="xs"
+                          disabled={projectsPage <= 1}
+                          onClick={() => setProjectsPage((p) => Math.max(1, p - 1))}
+                        >
+                          Previous
+                        </Button>
+                        <Button
+                          variant="secondary"
+                          size="xs"
+                          disabled={projectsPage >= totalProjPages}
+                          onClick={() => setProjectsPage((p) => Math.min(totalProjPages, p + 1))}
+                        >
+                          Next
+                        </Button>
+                      </div>
+                    </div>
+                  )}
                 </div>
               )}
 
-              {/* RECENT ACTIVITY TIMELINE */}
+              {/* SAVED FILES & FOLDERS */}
+              {tab === "files" && (
+                <div className="space-y-5 animate-fade-in">
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                    <div>
+                      <h2 className="text-lg font-bold text-white tracking-tight">Saved Files &amp; Folders</h2>
+                      <p className="text-xs text-slate-400">
+                        Browse all {pluralize(data.saved_files.length, "file")} and{" "}
+                        {pluralize(data.saved_folders.length, "folder")} across your projects.
+                      </p>
+                    </div>
+                    <div className="flex items-center gap-1 rounded-xl border border-white/10 bg-white/[0.03] p-1 text-xs">
+                      <button
+                        type="button"
+                        onClick={() => setFilesSubTab("files")}
+                        className={`px-3 py-1 rounded-lg font-medium transition ${
+                          filesSubTab === "files" ? "bg-indigo-600 text-white" : "text-slate-400 hover:text-white"
+                        }`}
+                      >
+                        Saved Files ({data.saved_files.length})
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setFilesSubTab("folders")}
+                        className={`px-3 py-1 rounded-lg font-medium transition ${
+                          filesSubTab === "folders" ? "bg-indigo-600 text-white" : "text-slate-400 hover:text-white"
+                        }`}
+                      >
+                        Folders ({data.saved_folders.length})
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="flex flex-col sm:flex-row gap-2.5">
+                    <div className="relative flex-1">
+                      <Search className="absolute left-3.5 top-2.5 h-4 w-4 text-slate-500" />
+                      <input
+                        type="text"
+                        placeholder="Search by file name, folder path, or project..."
+                        value={filesSearch}
+                        onChange={(e) => setFilesSearch(e.target.value)}
+                        className="w-full rounded-xl border border-white/10 bg-white/[0.03] pl-10 pr-3 py-2 text-xs text-white placeholder-slate-500 focus:border-indigo-500 focus:outline-none"
+                      />
+                    </div>
+                    <select
+                      value={filesProjectFilter}
+                      onChange={(e) => setFilesProjectFilter(e.target.value)}
+                      className="rounded-xl border border-white/10 bg-[#0f131d] px-3 py-2 text-xs text-slate-200 focus:outline-none"
+                    >
+                      <option value="all">All Projects</option>
+                      {data.projects.map((p) => (
+                        <option key={p.id} value={p.id}>
+                          {p.name}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  {filesSubTab === "files" ? (
+                    <SurfaceCard className="overflow-hidden">
+                      <div className="overflow-x-auto">
+                        <table className="w-full text-left text-xs">
+                          <thead className="bg-white/[0.02] text-[11px] uppercase tracking-wider text-slate-400 border-b border-white/[0.07]">
+                            <tr>
+                              <th className="px-4 py-3 font-semibold">File Name</th>
+                              <th className="px-4 py-3 font-semibold">Type</th>
+                              <th className="px-4 py-3 font-semibold">Parent Project</th>
+                              <th className="px-4 py-3 font-semibold">Folder Path</th>
+                              <th className="px-4 py-3 font-semibold">Last Modified</th>
+                              <th className="px-4 py-3 font-semibold text-right">Action</th>
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-white/[0.06]">
+                            {filteredFiles.map((f) => (
+                              <tr key={f.id} className="hover:bg-white/[0.02] transition">
+                                <td className="px-4 py-3 font-medium text-white">
+                                  <div className="flex items-center gap-2">
+                                    <FileCode2 className="h-3.5 w-3.5 text-emerald-400 shrink-0" />
+                                    <span>{f.name}</span>
+                                    <span className="text-[10px] text-slate-500 font-normal">
+                                      ({formatBytes(f.size_bytes)})
+                                    </span>
+                                  </div>
+                                </td>
+                                <td className="px-4 py-3">
+                                  <Badge tone={f.file_type === "JAVA" ? "amber" : f.file_type === "PY" ? "cyan" : "slate"}>
+                                    {f.file_type}
+                                  </Badge>
+                                </td>
+                                <td className="px-4 py-3 text-slate-200">{f.project_name}</td>
+                                <td className="px-4 py-3 font-mono text-[11px] text-slate-400">
+                                  {f.folder_path ? `${f.folder_path}/` : "Project root (/)"}
+                                </td>
+                                <td className="px-4 py-3 text-slate-400 whitespace-nowrap">
+                                  {formatLocalDateTime(f.updated_at, browserTz)}
+                                </td>
+                                <td className="px-4 py-3 text-right whitespace-nowrap">
+                                  <Button variant="secondary" size="xs" onClick={() => onOpenProject(f.project_id)}>
+                                    Open Project
+                                  </Button>
+                                </td>
+                              </tr>
+                            ))}
+                            {filteredFiles.length === 0 && (
+                              <tr>
+                                <td colSpan={6} className="px-4 py-10 text-center text-slate-500">
+                                  No saved files match your filter.
+                                </td>
+                              </tr>
+                            )}
+                          </tbody>
+                        </table>
+                      </div>
+                    </SurfaceCard>
+                  ) : (
+                    <SurfaceCard className="overflow-hidden">
+                      <div className="overflow-x-auto">
+                        <table className="w-full text-left text-xs">
+                          <thead className="bg-white/[0.02] text-[11px] uppercase tracking-wider text-slate-400 border-b border-white/[0.07]">
+                            <tr>
+                              <th className="px-4 py-3 font-semibold">Folder Name</th>
+                              <th className="px-4 py-3 font-semibold">Folder Path</th>
+                              <th className="px-4 py-3 font-semibold">Parent Project</th>
+                              <th className="px-4 py-3 font-semibold">Updated</th>
+                              <th className="px-4 py-3 font-semibold text-right">Action</th>
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-white/[0.06]">
+                            {filteredFolders.map((d) => (
+                              <tr key={d.id} className="hover:bg-white/[0.02] transition">
+                                <td className="px-4 py-3 font-medium text-white">
+                                  <div className="flex items-center gap-2">
+                                    <Folder className="h-3.5 w-3.5 text-violet-400 shrink-0" />
+                                    <span>{d.name}</span>
+                                  </div>
+                                </td>
+                                <td className="px-4 py-3 font-mono text-[11px] text-slate-400">{d.path}/</td>
+                                <td className="px-4 py-3 text-slate-200">
+                                  <span className="mr-2">{d.project_name}</span>
+                                  <Badge tone={d.project_language === "java" ? "amber" : "cyan"}>
+                                    {d.project_language.toUpperCase()}
+                                  </Badge>
+                                </td>
+                                <td className="px-4 py-3 text-slate-400 whitespace-nowrap">
+                                  {formatLocalDateTime(d.updated_at, browserTz)}
+                                </td>
+                                <td className="px-4 py-3 text-right whitespace-nowrap">
+                                  <Button variant="secondary" size="xs" onClick={() => onOpenProject(d.project_id)}>
+                                    Open Project
+                                  </Button>
+                                </td>
+                              </tr>
+                            ))}
+                            {filteredFolders.length === 0 && (
+                              <tr>
+                                <td colSpan={5} className="px-4 py-10 text-center text-slate-500">
+                                  No folders created yet.
+                                </td>
+                              </tr>
+                            )}
+                          </tbody>
+                        </table>
+                      </div>
+                    </SurfaceCard>
+                  )}
+                </div>
+              )}
+
+              {/* CODING ACTIVITY & READABLE TIMELINE */}
               {tab === "activity" && (
-                <SurfaceCard className="p-6 space-y-5 animate-fade-in">
-                  <div>
-                    <h2 className="text-base font-bold text-white">Activity Timeline</h2>
-                    <p className="text-xs text-slate-400">
-                      Genuine account events recorded in SQLite (last 30 entries).
-                    </p>
-                  </div>
-                  <div className="relative pl-6 space-y-4 before:absolute before:left-[13px] before:top-2 before:bottom-2 before:w-px before:bg-white/10">
-                    {data.recent_activity.map((a: ActivityLogItem) => {
-                      const meta = activityMeta(a.action);
-                      return (
-                        <div key={a.id} className="relative flex items-start justify-between gap-4">
-                          <div
-                            className={`absolute -left-6 mt-0.5 flex h-7 w-7 items-center justify-center rounded-full border ${meta.tone}`}
+                <div className="space-y-5 animate-fade-in">
+                  <CodingHeatmap
+                    activity={data.coding_activity}
+                    onChangePeriod={(p) => setPeriod(p)}
+                    loading={periodLoading}
+                  />
+
+                  <SurfaceCard className="p-6 space-y-5">
+                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                      <div>
+                        <h2 className="text-base font-bold text-white">Activity Timeline</h2>
+                        <p className="text-xs text-slate-400">
+                          A clear history of your sign-ins, projects, saved files, and code runs ({data.total_activity_count} events).
+                        </p>
+                      </div>
+                    </div>
+
+                    <div className="relative pl-6 space-y-4 before:absolute before:left-[13px] before:top-2 before:bottom-2 before:w-px before:bg-white/10">
+                      {data.recent_activity.map((a) => {
+                        const meta = formatActivityItem(a.action, a.details, a.status);
+                        return (
+                          <div key={a.id} className="relative flex items-start justify-between gap-4">
+                            <div
+                              className={`absolute -left-6 mt-0.5 flex h-7 w-7 items-center justify-center rounded-full border ${meta.tone}`}
+                            >
+                              {meta.icon}
+                            </div>
+                            <div className="pl-3 min-w-0">
+                              <div className="flex items-center gap-2 flex-wrap">
+                                <span className="text-xs font-semibold text-white">{meta.title}</span>
+                                {meta.statusLabel && (
+                                  <Badge tone={meta.statusLabel === "Failed" ? "rose" : "emerald"}>
+                                    {meta.statusLabel}
+                                  </Badge>
+                                )}
+                              </div>
+                              <div className="text-xs text-slate-300 mt-0.5">{meta.description}</div>
+                              <div className="text-[11px] text-slate-500 mt-0.5">
+                                {formatLocalDateTime(a.created_at, browserTz)}
+                              </div>
+                            </div>
+                            <span className="text-[11px] text-slate-400 shrink-0 whitespace-nowrap">
+                              {formatRelativeTime(a.created_at)}
+                            </span>
+                          </div>
+                        );
+                      })}
+                      {data.recent_activity.length === 0 && (
+                        <p className="text-xs text-slate-500 py-4">No activity recorded yet.</p>
+                      )}
+                    </div>
+
+                    {totalActivityPages > 1 && (
+                      <div className="flex items-center justify-between pt-3 border-t border-white/[0.07] text-xs text-slate-400">
+                        <span>
+                          Page {activityPage} of {totalActivityPages}
+                        </span>
+                        <div className="flex items-center gap-2">
+                          <Button
+                            variant="secondary"
+                            size="xs"
+                            disabled={activityPage <= 1}
+                            onClick={() => setActivityPage((p) => Math.max(1, p - 1))}
                           >
-                            {meta.icon}
-                          </div>
-                          <div className="pl-3 min-w-0">
-                            <div className="flex items-center gap-2 flex-wrap">
-                              <span className="rounded-md bg-white/[0.06] px-2 py-0.5 font-mono text-[10px] text-indigo-300">
-                                {a.action}
-                              </span>
-                              <span className="text-xs font-medium text-slate-200">{a.details}</span>
-                            </div>
-                            <div className="text-[11px] text-slate-500 mt-0.5">
-                              {formatDate(a.created_at)}
-                            </div>
-                          </div>
-                          <span className="text-[11px] text-slate-500 shrink-0">
-                            {formatRelative(a.created_at)}
-                          </span>
+                            Previous
+                          </Button>
+                          <Button
+                            variant="secondary"
+                            size="xs"
+                            disabled={activityPage >= totalActivityPages}
+                            onClick={() => setActivityPage((p) => Math.min(totalActivityPages, p + 1))}
+                          >
+                            Next
+                          </Button>
                         </div>
-                      );
-                    })}
-                    {data.recent_activity.length === 0 && (
-                      <p className="text-xs text-slate-500 py-4">No activity recorded yet.</p>
+                      </div>
                     )}
-                  </div>
-                </SurfaceCard>
+                  </SurfaceCard>
+                </div>
               )}
 
               {/* ACCOUNT SETTINGS */}
@@ -896,7 +1177,7 @@ export const ProfileDashboard: React.FC<ProfileDashboardProps> = ({
                       <div className="flex items-center justify-between">
                         <div>
                           <h2 className="text-base font-bold text-white">Personal Information</h2>
-                          <p className="text-xs text-slate-400">Update your public Codz profile &amp; avatar.</p>
+                          <p className="text-xs text-slate-400">Update your profile details and avatar.</p>
                         </div>
                         <Avatar name={editName || data.user.name} src={editAvatar || data.user.avatar_url} size="md" />
                       </div>
@@ -923,7 +1204,7 @@ export const ProfileDashboard: React.FC<ProfileDashboardProps> = ({
                           />
                         </div>
                         <div>
-                          <label className="block text-xs text-slate-400 mb-1.5">Profession / Role</label>
+                          <label className="block text-xs text-slate-400 mb-1.5">Profession / Bio</label>
                           <input
                             type="text"
                             value={editProfession}
@@ -955,7 +1236,6 @@ export const ProfileDashboard: React.FC<ProfileDashboardProps> = ({
                     </form>
                   </SurfaceCard>
 
-                  {/* Email Verification */}
                   <SurfaceCard className="p-6 space-y-3">
                     <div className="flex items-center justify-between">
                       <div className="flex items-center gap-2">
@@ -990,22 +1270,29 @@ export const ProfileDashboard: React.FC<ProfileDashboardProps> = ({
                     )}
                   </SurfaceCard>
 
-                  {/* IDE Preferences */}
                   <SurfaceCard className="p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
                     <div>
                       <h3 className="text-sm font-semibold text-white">IDE Preferences</h3>
-                      <p className="text-xs text-slate-400">Customize theme and Monaco editor font size.</p>
+                      <p className="text-xs text-slate-400">Customize theme and editor font size.</p>
                     </div>
                     <div className="flex items-center gap-3">
                       <Button variant="secondary" size="sm" onClick={onToggleTheme}>
                         Theme: {isDark ? "Obsidian Dark" : "Light"}
                       </Button>
                       <div className="flex items-center gap-1 rounded-xl border border-white/10 bg-white/[0.03] px-2 py-1 text-xs">
-                        <button type="button" onClick={() => onChangeFontSize(Math.max(11, fontSize - 1))} className="px-1.5 hover:text-white">
+                        <button
+                          type="button"
+                          onClick={() => onChangeFontSize(Math.max(11, fontSize - 1))}
+                          className="px-1.5 hover:text-white"
+                        >
                           A-
                         </button>
                         <span className="px-1 font-mono text-indigo-300">{fontSize}px</span>
-                        <button type="button" onClick={() => onChangeFontSize(Math.min(22, fontSize + 1))} className="px-1.5 hover:text-white">
+                        <button
+                          type="button"
+                          onClick={() => onChangeFontSize(Math.min(22, fontSize + 1))}
+                          className="px-1.5 hover:text-white"
+                        >
                           A+
                         </button>
                       </div>
@@ -1045,7 +1332,10 @@ export const ProfileDashboard: React.FC<ProfileDashboardProps> = ({
                       {newPw && (
                         <div className="grid grid-cols-4 gap-1.5 max-w-xs">
                           {[1, 2, 3, 4].map((i) => (
-                            <div key={i} className={`h-1 rounded-full ${pwStrength.score >= i ? pwStrength.color : "bg-white/10"}`} />
+                            <div
+                              key={i}
+                              className={`h-1 rounded-full ${pwStrength.score >= i ? pwStrength.color : "bg-white/10"}`}
+                            />
                           ))}
                         </div>
                       )}
@@ -1071,11 +1361,12 @@ export const ProfileDashboard: React.FC<ProfileDashboardProps> = ({
                         >
                           <div className="min-w-0 pr-3">
                             <div className="flex items-center gap-2">
-                              <span className="font-semibold text-slate-200">{summarizeUserAgent(s.user_agent)}</span>
+                              <span className="font-semibold text-slate-200">{summarizeDevice(s.user_agent)}</span>
                               {s.is_current && <Badge tone="emerald">Current Session</Badge>}
                             </div>
                             <div className="text-[11px] text-slate-500 mt-0.5">
-                              IP {s.ip_address} · Last active {formatRelative(s.last_seen_at)}
+                              Signed in {formatLocalDateTime(s.created_at, browserTz)} · Last active{" "}
+                              {formatRelativeTime(s.last_seen_at)}
                             </div>
                           </div>
                           {!s.is_current && (
@@ -1085,7 +1376,7 @@ export const ProfileDashboard: React.FC<ProfileDashboardProps> = ({
                               onClick={() => handleRevokeSession(s.id)}
                               className="hover:border-rose-500/40 hover:text-rose-300"
                             >
-                              Revoke
+                              Sign out
                             </Button>
                           )}
                         </div>
@@ -1136,22 +1427,22 @@ export const ProfileDashboard: React.FC<ProfileDashboardProps> = ({
       </div>
 
       {/* Create Project Modal */}
-      <ModalShell isOpen={newProjOpen} onClose={() => setNewProjOpen(false)} title="Create Cloud Project">
+      <ModalShell isOpen={newProjOpen} onClose={() => setNewProjOpen(false)} title="Create New Project">
         <form
           onSubmit={async (e) => {
             e.preventDefault();
-            const nm = newProjName.trim() || `${newProjLang.toUpperCase()} Project`;
+            const nm = newProjName.trim() || `${newProjLang === "java" ? "Java" : "Python"} Project`;
             setNewProjOpen(false);
             setNewProjName("");
             await onCreateProject(nm, newProjLang);
-            await loadDashboard();
+            await loadDashboard({ silent: true });
           }}
           className="space-y-4"
         >
           <input
             autoFocus
             type="text"
-            placeholder="Workspace name (e.g. DSA Practice)"
+            placeholder="Project name (e.g. Java Practice)"
             value={newProjName}
             onChange={(e) => setNewProjName(e.target.value)}
             className="w-full rounded-xl border border-white/10 bg-white/[0.03] px-3.5 py-2.5 text-sm text-white focus:border-indigo-500 focus:outline-none"
@@ -1177,7 +1468,7 @@ export const ProfileDashboard: React.FC<ProfileDashboardProps> = ({
               Cancel
             </Button>
             <Button type="submit" variant="primary">
-              Create Workspace
+              Create Project
             </Button>
           </div>
         </form>
@@ -1193,7 +1484,7 @@ export const ProfileDashboard: React.FC<ProfileDashboardProps> = ({
             setRenamingProj(null);
             if (renameVal.trim() && renameVal.trim() !== target.name) {
               await onRenameProject(target.id, renameVal.trim());
-              await loadDashboard();
+              await loadDashboard({ silent: true });
             }
           }}
           className="space-y-4"
@@ -1226,7 +1517,7 @@ export const ProfileDashboard: React.FC<ProfileDashboardProps> = ({
         <div className="space-y-4">
           <p className="text-xs text-slate-400 leading-relaxed">
             This will permanently delete {pluralize(deletingProj?.file_count ?? 0, "file")} and{" "}
-            {pluralize(deletingProj?.folder_count ?? 0, "folder")} from your cloud account.
+            {pluralize(deletingProj?.folder_count ?? 0, "folder")} from your account.
           </p>
           <div className="flex justify-end gap-2">
             <Button type="button" variant="ghost" onClick={() => setDeletingProj(null)}>
@@ -1240,7 +1531,7 @@ export const ProfileDashboard: React.FC<ProfileDashboardProps> = ({
                 const target = deletingProj;
                 setDeletingProj(null);
                 await onDeleteProject(target.id);
-                await loadDashboard();
+                await loadDashboard({ silent: true });
               }}
             >
               Delete Project

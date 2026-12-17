@@ -4,9 +4,11 @@ import JSZip from "jszip";
 import {
   Activity,
   AlertCircle,
+  BarChart3,
   ChevronDown,
   Cloud,
   CloudUpload,
+  Files,
   FolderKanban,
   HardDrive,
   LayoutDashboard,
@@ -25,11 +27,12 @@ import {
   Terminal,
   Trash2,
   User as UserIcon,
+  Users,
   WrapText,
   X,
 } from "lucide-react";
 import { api, getRunnerWsUrl } from "./api";
-import { AdminDashboard } from "./components/AdminDashboard";
+import { AdminDashboard, AdminTab } from "./components/AdminDashboard";
 import { AuthModal, AuthMode } from "./components/AuthModal";
 import { ConsolePanel } from "./components/ConsolePanel";
 import { BulkUploadItem, FileTree } from "./components/FileTree";
@@ -140,6 +143,7 @@ export default function App() {
   const [authResetToken, setAuthResetToken] = useState("");
   const [viewMode, setViewMode] = useState<"ide" | "dashboard" | "admin">("ide");
   const [dashboardTab, setDashboardTab] = useState<DashboardTab>("overview");
+  const [adminTab, setAdminTab] = useState<AdminTab>("overview");
   const [profileMenuOpen, setProfileMenuOpen] = useState(false);
 
   const [projects, setProjects] = useState<Project[]>(() => loadGuestProjects());
@@ -1124,10 +1128,11 @@ export default function App() {
   if (viewMode === "admin" && user && user.role === "admin") {
     return (
       <AdminDashboard
+        initialTab={adminTab}
         currentUser={user}
         onBackToIde={() => setViewMode("ide")}
-        onOpenProfile={() => {
-          setDashboardTab("overview");
+        onOpenSettings={() => {
+          setDashboardTab("settings");
           setViewMode("dashboard");
         }}
         onLogout={handleLogout}
@@ -1140,12 +1145,16 @@ export default function App() {
       <ProfileDashboard
         initialTab={dashboardTab}
         currentUser={user}
+        lastOpenedProjectId={activeProjectId}
         isDark={isDark}
         fontSize={fontSize}
         onToggleTheme={() => setIsDark((d) => !d)}
         onChangeFontSize={setFontSize}
         onBackToIde={() => setViewMode("ide")}
-        onOpenAdminDashboard={user.role === "admin" ? () => setViewMode("admin") : undefined}
+        onOpenAdminDashboard={user.role === "admin" ? () => {
+          setAdminTab("overview");
+          setViewMode("admin");
+        } : undefined}
         onOpenProject={async (projId) => {
           setViewMode("ide");
           await selectProject(projId);
@@ -1572,39 +1581,59 @@ export default function App() {
                       )}
                     </div>
                   </div>
-                  {user.role === "admin" && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setProfileMenuOpen(false);
-                        setViewMode("admin");
-                      }}
-                      className="w-full flex items-center justify-between rounded-xl px-2.5 py-2 mb-1 bg-amber-500/10 hover:bg-amber-500/20 text-amber-300 font-semibold transition"
-                    >
-                      <span className="flex items-center gap-2.5">
-                        <Shield className="h-3.5 w-3.5 text-amber-400" />
-                        <span>Admin Dashboard</span>
-                      </span>
-                      <span className="text-[9px] uppercase tracking-wider opacity-80">RBAC</span>
-                    </button>
+                  {user.role === "admin" ? (
+                    <>
+                      {[
+                        { label: "Admin Dashboard", tab: "overview" as AdminTab, icon: <Shield className="h-3.5 w-3.5 text-amber-400" /> },
+                        { label: "User Management", tab: "users" as AdminTab, icon: <Users className="h-3.5 w-3.5 text-indigo-400" /> },
+                        { label: "Project Overview", tab: "projects" as AdminTab, icon: <FolderKanban className="h-3.5 w-3.5 text-emerald-400" /> },
+                        { label: "Login & Activity Logs", tab: "logs" as AdminTab, icon: <Activity className="h-3.5 w-3.5 text-cyan-400" /> },
+                        { label: "Platform Analytics", tab: "analytics" as AdminTab, icon: <BarChart3 className="h-3.5 w-3.5 text-violet-400" /> },
+                      ].map((item) => (
+                        <button
+                          key={item.label}
+                          type="button"
+                          onClick={() => {
+                            setProfileMenuOpen(false);
+                            setAdminTab(item.tab);
+                            setViewMode("admin");
+                          }}
+                          className="w-full flex items-center gap-2.5 rounded-xl px-2.5 py-2 hover:bg-amber-500/15 transition"
+                        >
+                          {item.icon}
+                          <span>{item.label}</span>
+                        </button>
+                      ))}
+                      <div className="my-1 border-t border-white/[0.06]" />
+                      <button
+                        type="button"
+                        onClick={() => openDashboardTab("settings")}
+                        className="w-full flex items-center gap-2.5 rounded-xl px-2.5 py-2 hover:bg-indigo-500/15 transition"
+                      >
+                        <Settings className="h-3.5 w-3.5 text-slate-400" />
+                        <span>Account Settings</span>
+                      </button>
+                    </>
+                  ) : (
+                    [
+                      { label: "My Dashboard", tab: "overview" as DashboardTab, icon: <LayoutDashboard className="h-3.5 w-3.5 text-indigo-400" /> },
+                      { label: "My Projects", tab: "projects" as DashboardTab, icon: <FolderKanban className="h-3.5 w-3.5 text-emerald-400" /> },
+                      { label: "Files & Folders", tab: "files" as DashboardTab, icon: <Files className="h-3.5 w-3.5 text-sky-400" /> },
+                      { label: "Coding Activity", tab: "activity" as DashboardTab, icon: <Activity className="h-3.5 w-3.5 text-amber-400" /> },
+                      { label: "Account Settings", tab: "settings" as DashboardTab, icon: <Settings className="h-3.5 w-3.5 text-cyan-400" /> },
+                      { label: "Security & Sessions", tab: "security" as DashboardTab, icon: <Shield className="h-3.5 w-3.5 text-violet-400" /> },
+                    ].map((item) => (
+                      <button
+                        key={item.label}
+                        type="button"
+                        onClick={() => openDashboardTab(item.tab)}
+                        className="w-full flex items-center gap-2.5 rounded-xl px-2.5 py-2 hover:bg-indigo-500/15 transition"
+                      >
+                        {item.icon}
+                        <span>{item.label}</span>
+                      </button>
+                    ))
                   )}
-                  {[
-                    { label: "Profile", tab: "overview" as DashboardTab, icon: <LayoutDashboard className="h-3.5 w-3.5 text-indigo-400" /> },
-                    { label: "My Projects", tab: "projects" as DashboardTab, icon: <FolderKanban className="h-3.5 w-3.5 text-emerald-400" /> },
-                    { label: "Recent Activity", tab: "activity" as DashboardTab, icon: <Activity className="h-3.5 w-3.5 text-amber-400" /> },
-                    { label: "Account Settings", tab: "settings" as DashboardTab, icon: <Settings className="h-3.5 w-3.5 text-cyan-400" /> },
-                    { label: "Security", tab: "security" as DashboardTab, icon: <Shield className="h-3.5 w-3.5 text-violet-400" /> },
-                  ].map((item) => (
-                    <button
-                      key={item.label}
-                      type="button"
-                      onClick={() => openDashboardTab(item.tab)}
-                      className="w-full flex items-center gap-2.5 rounded-xl px-2.5 py-2 hover:bg-indigo-500/15 transition"
-                    >
-                      {item.icon}
-                      <span>{item.label}</span>
-                    </button>
-                  ))}
                   <div className="my-1.5 border-t border-white/[0.08]" />
                   <button
                     type="button"
