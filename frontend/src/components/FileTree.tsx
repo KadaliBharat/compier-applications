@@ -1,4 +1,4 @@
-import React, { useMemo, useRef, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import JSZip from "jszip";
 import {
   ChevronDown,
@@ -18,17 +18,16 @@ import {
   Upload,
 } from "lucide-react";
 import { FileNode } from "../types";
+import { ModalShell } from "./ui/Primitives";
+import {
+  buildTree,
+  BulkUploadItem,
+  readEntryRecursive,
+  shouldIgnorePath,
+  TreeItem,
+} from "./fileTreeUtils";
 
-export interface BulkUploadItem {
-  path: string;
-  is_folder: boolean;
-  content: string;
-}
-
-interface TreeItem {
-  node: FileNode;
-  children: TreeItem[];
-}
+export type { BulkUploadItem } from "./fileTreeUtils";
 
 interface FileTreeProps {
   nodes: FileNode[];
@@ -44,67 +43,29 @@ interface FileTreeProps {
   isDark: boolean;
 }
 
-function buildTree(nodes: FileNode[]): TreeItem[] {
-  const byPath = new Map<string, TreeItem>();
-  const sorted = [...nodes].sort((a, b) => {
-    if (a.is_folder !== b.is_folder) return a.is_folder ? -1 : 1;
-    return a.path.localeCompare(b.path);
-  });
-
-  for (const node of sorted) {
-    byPath.set(node.path, { node, children: [] });
-  }
-
-  const roots: TreeItem[] = [];
-  for (const item of byPath.values()) {
-    const idx = item.node.path.lastIndexOf("/");
-    if (idx === -1) {
-      roots.push(item);
-    } else {
-      const parentPath = item.node.path.slice(0, idx);
-      const parent = byPath.get(parentPath);
-      if (parent) {
-        parent.children.push(item);
-      } else {
-        roots.push(item);
-      }
-    }
-  }
-
-  const sortRec = (list: TreeItem[]) => {
-    list.sort((a, b) => {
-      if (a.node.is_folder !== b.node.is_folder) return a.node.is_folder ? -1 : 1;
-      return a.node.name.localeCompare(b.node.name);
-    });
-    list.forEach((c) => sortRec(c.children));
-  };
-  sortRec(roots);
-  return roots;
-}
-
 function getFileBadge(name: string) {
   const lower = name.toLowerCase();
   if (lower.endsWith(".java")) {
     return (
-      <span className="inline-flex h-4 w-4 items-center justify-center rounded bg-amber-500/15 text-[9px] font-bold text-amber-400 shrink-0">
+      <span className="inline-flex h-4 w-4 items-center justify-center rounded bg-warning/15 text-[9px] font-bold text-warning shrink-0">
         J
       </span>
     );
   }
   if (lower.endsWith(".py")) {
     return (
-      <span className="inline-flex h-4 w-4 items-center justify-center rounded bg-cyan-500/15 text-[9px] font-bold text-cyan-400 shrink-0">
+      <span className="inline-flex h-4 w-4 items-center justify-center rounded bg-info/15 text-[9px] font-bold text-info shrink-0">
         Py
       </span>
     );
   }
   if (lower.endsWith(".json")) {
-    return <FileJson className="h-3.5 w-3.5 text-amber-300 shrink-0" />;
+    return <FileJson className="h-3.5 w-3.5 text-warning shrink-0" />;
   }
   if (lower.endsWith(".md")) {
-    return <FileCode2 className="h-3.5 w-3.5 text-violet-400 shrink-0" />;
+    return <FileCode2 className="h-3.5 w-3.5 text-primary shrink-0" />;
   }
-  return <FileText className="h-3.5 w-3.5 text-slate-400 shrink-0" />;
+  return <FileText className="h-3.5 w-3.5 text-muted-foreground shrink-0" />;
 }
 
 export const FileTree: React.FC<FileTreeProps> = ({
@@ -132,6 +93,16 @@ export const FileTree: React.FC<FileTreeProps> = ({
   const folderInputRef = useRef<HTMLInputElement | null>(null);
 
   const tree = useMemo(() => buildTree(nodes), [nodes]);
+  const toolButtonClass = `p-1.5 rounded-lg transition ${
+    isDark
+      ? "text-muted-foreground hover:bg-card/[0.08] hover:text-foreground"
+      : "text-muted-foreground hover:bg-secondary"
+  }`;
+
+  useEffect(() => {
+    folderInputRef.current?.setAttribute("webkitdirectory", "");
+    folderInputRef.current?.setAttribute("directory", "");
+  }, []);
 
   const toggleFolder = (path: string) => {
     setExpanded((prev) => ({ ...prev, [path]: !(prev[path] ?? true) }));
@@ -171,21 +142,6 @@ export const FileTree: React.FC<FileTreeProps> = ({
     await onRenameNode(node, newPath);
   };
 
-  const shouldIgnorePath = (relPath: string) => {
-    const lower = relPath.toLowerCase();
-    return (
-      lower.endsWith(".class") ||
-      lower.endsWith(".pyc") ||
-      lower.endsWith(".jar") ||
-      lower.endsWith(".exe") ||
-      lower.endsWith(".ds_store") ||
-      lower.includes("/.git/") ||
-      lower.startsWith(".git/") ||
-      lower.includes("/__pycache__/") ||
-      lower.includes("/node_modules/")
-    );
-  };
-
   const handleUploadFiles = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const files = e.target.files;
     if (!files || files.length === 0) return;
@@ -215,51 +171,6 @@ export const FileTree: React.FC<FileTreeProps> = ({
     if (items.length > 0) {
       await onBulkUpload(items);
     }
-  };
-
-  const readEntryRecursive = async (entry: FileSystemEntry, prefix = ""): Promise<BulkUploadItem[]> => {
-    const cleanName = entry.name.replace(/^\/+|\/+$/g, "");
-    const relPath = prefix ? `${prefix}/${cleanName}` : cleanName;
-    if (shouldIgnorePath(relPath)) return [];
-
-    if (entry.isFile) {
-      const file = await new Promise<File>((resolve, reject) =>
-        (entry as FileSystemFileEntry).file(resolve, reject)
-      );
-      if (file.name.toLowerCase().endsWith(".zip")) {
-        const zip = await JSZip.loadAsync(file);
-        const zItems: BulkUploadItem[] = [];
-        for (const [zPath, zEntry] of Object.entries(zip.files)) {
-          const clean = zPath.replace(/^\/+|\/+$/g, "");
-          if (!clean || shouldIgnorePath(clean)) continue;
-          zItems.push({
-            path: clean,
-            is_folder: zEntry.dir,
-            content: zEntry.dir ? "" : await zEntry.async("string"),
-          });
-        }
-        return zItems;
-      }
-      return [{ path: relPath, is_folder: false, content: await file.text() }];
-    }
-
-    if (entry.isDirectory) {
-      const reader = (entry as FileSystemDirectoryEntry).createReader();
-      const allEntries: FileSystemEntry[] = [];
-      while (true) {
-        const batch = await new Promise<FileSystemEntry[]>((resolve, reject) =>
-          reader.readEntries(resolve, reject)
-        );
-        if (batch.length === 0) break;
-        allEntries.push(...batch);
-      }
-      const results: BulkUploadItem[] = [{ path: relPath, is_folder: true, content: "" }];
-      for (const child of allEntries) {
-        results.push(...(await readEntryRecursive(child, relPath)));
-      }
-      return results;
-    }
-    return [];
   };
 
   const handleDrop = async (e: React.DragEvent) => {
@@ -294,24 +205,24 @@ export const FileTree: React.FC<FileTreeProps> = ({
         className="flex items-center gap-1.5 py-1 pr-2"
       >
         {creating.isFolder ? (
-          <Folder className="h-3.5 w-3.5 text-indigo-400 shrink-0" />
+          <Folder className="h-3.5 w-3.5 text-primary shrink-0" />
         ) : (
-          <FileCode2 className="h-3.5 w-3.5 text-cyan-400 shrink-0" />
+          <FileCode2 className="h-3.5 w-3.5 text-info shrink-0" />
         )}
         <input
           autoFocus
           value={createValue}
           onChange={(e) => setCreateValue(e.target.value)}
           onKeyDown={(e) => {
-            if (e.key === "Enter") submitCreate();
+            if (e.key === "Enter") void submitCreate();
             if (e.key === "Escape") setCreating(null);
           }}
           onBlur={submitCreate}
           placeholder={creating.isFolder ? "folder_name" : "Main.java / app.py"}
           className={`w-full rounded-md px-2 py-0.5 text-xs border focus:outline-none ${
             isDark
-              ? "bg-[#07090e] border-indigo-500 text-white"
-              : "bg-white border-indigo-500 text-slate-900"
+              ? "bg-editor border-primary text-primary-foreground"
+              : "bg-card border-primary text-foreground"
           }`}
         />
       </div>
@@ -328,6 +239,10 @@ export const FileTree: React.FC<FileTreeProps> = ({
       return (
         <div key={node.id}>
           <div
+            role="treeitem"
+            tabIndex={0}
+            aria-selected={isActive}
+            aria-expanded={node.is_folder ? isOpen : undefined}
             style={{ paddingLeft: `${depth * 13 + 10}px` }}
             onContextMenu={(e) => {
               e.preventDefault();
@@ -340,28 +255,36 @@ export const FileTree: React.FC<FileTreeProps> = ({
               if (node.is_folder) toggleFolder(node.path);
               else onSelectFile(node.path);
             }}
+            onKeyDown={(event) => {
+              if (event.target !== event.currentTarget || renamingId === node.id) return;
+              if (event.key === "Enter" || event.key === " ") {
+                event.preventDefault();
+                if (node.is_folder) toggleFolder(node.path);
+                else onSelectFile(node.path);
+              }
+            }}
             className={`group flex items-center justify-between pr-2 py-1.5 text-xs cursor-pointer rounded-lg mx-1.5 transition-all duration-100 ${
               isActive
                 ? isDark
-                  ? "bg-indigo-500/15 text-indigo-200 font-medium border-l-2 border-indigo-400"
-                  : "bg-indigo-50 text-indigo-700 font-medium border-l-2 border-indigo-500"
+                  ? "bg-primary/15 text-primary font-medium border-l-2 border-primary"
+                  : "bg-primary text-primary-foreground font-medium border-l-2 border-primary"
                 : isDark
-                ? "text-slate-300 hover:bg-white/[0.05] hover:text-white border-l-2 border-transparent"
-                : "text-slate-700 hover:bg-slate-200/70 border-l-2 border-transparent"
+                ? "text-foreground hover:bg-card/[0.05] hover:text-foreground border-l-2 border-transparent"
+                : "text-foreground hover:bg-secondary/70 border-l-2 border-transparent"
             }`}
           >
             <div className="flex items-center gap-1.5 min-w-0 flex-1">
               {node.is_folder ? (
                 <>
                   {isOpen ? (
-                    <ChevronDown className="h-3.5 w-3.5 text-slate-500 shrink-0 transition-transform" />
+                    <ChevronDown className="h-3.5 w-3.5 text-muted-foreground shrink-0 transition-transform" />
                   ) : (
-                    <ChevronRight className="h-3.5 w-3.5 text-slate-500 shrink-0 transition-transform" />
+                    <ChevronRight className="h-3.5 w-3.5 text-muted-foreground shrink-0 transition-transform" />
                   )}
                   {isOpen ? (
-                    <FolderOpen className="h-3.5 w-3.5 text-indigo-400 shrink-0" />
+                    <FolderOpen className="h-3.5 w-3.5 text-primary shrink-0" />
                   ) : (
-                    <Folder className="h-3.5 w-3.5 text-indigo-400/80 shrink-0" />
+                    <Folder className="h-3.5 w-3.5 text-primary/80 shrink-0" />
                   )}
                 </>
               ) : (
@@ -378,14 +301,14 @@ export const FileTree: React.FC<FileTreeProps> = ({
                   onClick={(e) => e.stopPropagation()}
                   onChange={(e) => setRenameValue(e.target.value)}
                   onKeyDown={(e) => {
-                    if (e.key === "Enter") submitRename(node);
+                    if (e.key === "Enter") void submitRename(node);
                     if (e.key === "Escape") setRenamingId(null);
                   }}
                   onBlur={() => submitRename(node)}
                   className={`w-full rounded px-1.5 py-0.5 text-xs border focus:outline-none ${
                     isDark
-                      ? "bg-[#07090e] border-indigo-500 text-white"
-                      : "bg-white border-indigo-500 text-slate-900"
+                      ? "bg-editor border-primary text-primary-foreground"
+                      : "bg-card border-primary text-foreground"
                   }`}
                 />
               ) : (
@@ -395,7 +318,11 @@ export const FileTree: React.FC<FileTreeProps> = ({
               {isEntry && (
                 <span
                   title="Default entry file"
-                  className="ml-1 rounded-full bg-emerald-500/15 border border-emerald-500/30 px-1.5 py-0 text-[9px] font-semibold uppercase text-emerald-400 shrink-0"
+                  className={`ml-1 rounded-full border px-1.5 py-0 text-[9px] font-semibold uppercase shrink-0 ${
+                    isActive && !isDark
+                      ? "bg-card/90 border-white/40 text-primary"
+                      : "bg-success/15 border-success/30 text-success"
+                  }`}
                 >
                   main
                 </span>
@@ -403,25 +330,22 @@ export const FileTree: React.FC<FileTreeProps> = ({
             </div>
 
             {renamingId !== node.id && (
-              <div
-                onClick={(e) => e.stopPropagation()}
-                className="hidden group-hover:flex items-center gap-0.5 shrink-0 ml-1"
-              >
+              <div role="group" aria-label={`Actions for ${node.name}`} className="hidden group-hover:flex items-center gap-0.5 shrink-0 ml-1">
                 {node.is_folder && (
                   <>
                     <button
                       type="button"
                       title="New file in folder"
-                      onClick={() => startCreate(node.path, false)}
-                      className="p-0.5 rounded hover:bg-white/10 text-slate-400 hover:text-white"
+                      onClick={(event) => { event.stopPropagation(); startCreate(node.path, false); }}
+                      className="p-0.5 rounded hover:bg-card/10 text-muted-foreground hover:text-foreground"
                     >
                       <FilePlus className="h-3.5 w-3.5" />
                     </button>
                     <button
                       type="button"
                       title="New subfolder"
-                      onClick={() => startCreate(node.path, true)}
-                      className="p-0.5 rounded hover:bg-white/10 text-slate-400 hover:text-white"
+                      onClick={(event) => { event.stopPropagation(); startCreate(node.path, true); }}
+                      className="p-0.5 rounded hover:bg-card/10 text-muted-foreground hover:text-foreground"
                     >
                       <FolderPlus className="h-3.5 w-3.5" />
                     </button>
@@ -431,8 +355,8 @@ export const FileTree: React.FC<FileTreeProps> = ({
                   <button
                     type="button"
                     title="Set as main entry file"
-                    onClick={() => onSetEntryFile(node.path)}
-                    className="p-0.5 rounded hover:bg-white/10 text-slate-400 hover:text-emerald-400"
+                    onClick={(event) => { event.stopPropagation(); onSetEntryFile(node.path); }}
+                    className="p-0.5 rounded hover:bg-card/10 text-muted-foreground hover:text-success"
                   >
                     <PlayCircle className="h-3.5 w-3.5" />
                   </button>
@@ -440,16 +364,16 @@ export const FileTree: React.FC<FileTreeProps> = ({
                 <button
                   type="button"
                   title="Rename"
-                  onClick={() => startRename(node)}
-                  className="p-0.5 rounded hover:bg-white/10 text-slate-400 hover:text-white"
+                  onClick={(event) => { event.stopPropagation(); startRename(node); }}
+                  className="p-0.5 rounded hover:bg-card/10 text-muted-foreground hover:text-foreground"
                 >
                   <Pencil className="h-3 w-3" />
                 </button>
                 <button
                   type="button"
                   title="Delete"
-                  onClick={() => setConfirmDeleteNode(node)}
-                  className="p-0.5 rounded hover:bg-rose-500/20 text-slate-400 hover:text-rose-400"
+                  onClick={(event) => { event.stopPropagation(); setConfirmDeleteNode(node); }}
+                  className="p-0.5 rounded hover:bg-destructive/20 text-muted-foreground hover:text-destructive"
                 >
                   <Trash2 className="h-3 w-3" />
                 </button>
@@ -458,7 +382,7 @@ export const FileTree: React.FC<FileTreeProps> = ({
           </div>
 
           {node.is_folder && isOpen && (
-            <div className={isDark ? "border-l border-white/[0.05] ml-4" : "border-l border-slate-200 ml-4"}>
+            <div className={isDark ? "border-l border-border/[0.05] ml-4" : "border-l border-border ml-4"}>
               {renderInlineCreate(node.path, depth)}
               {renderItems(children, depth)}
             </div>
@@ -478,49 +402,42 @@ export const FileTree: React.FC<FileTreeProps> = ({
       onDrop={handleDrop}
       className={`flex flex-col h-full select-none border-r transition-colors ${
         isDragOver
-          ? "ring-2 ring-inset ring-indigo-500 bg-indigo-500/10"
+          ? "ring-2 ring-inset ring-primary bg-primary/10"
           : isDark
-          ? "bg-[#0b0e15] border-white/[0.07]"
-          : "bg-slate-50 border-slate-200"
+          ? "bg-background border-border/[0.07]"
+          : "bg-muted border-border"
       }`}
     >
       {/* Explorer Header */}
       <div
         className={`flex items-center justify-between px-3 py-2.5 border-b ${
-          isDark ? "border-white/[0.07]" : "border-slate-200"
+          isDark ? "border-border/[0.07]" : "border-border"
         }`}
       >
-        <span className="text-[10px] font-bold uppercase tracking-[0.14em] text-slate-400">
+        <span className="text-[10px] font-bold uppercase tracking-[0.14em] text-muted-foreground">
           Files
         </span>
         <div className="flex items-center gap-0.5">
-          {[
-            { title: "New File", icon: <FilePlus className="h-3.5 w-3.5" />, onClick: () => startCreate("", false) },
-            { title: "New Folder", icon: <FolderPlus className="h-3.5 w-3.5" />, onClick: () => startCreate("", true) },
-            { title: "Upload Files or .zip", icon: <Upload className="h-3.5 w-3.5" />, onClick: () => uploadInputRef.current?.click() },
-            { title: "Upload Folder", icon: <FolderUp className="h-3.5 w-3.5" />, onClick: () => folderInputRef.current?.click() },
-            { title: "Download Project ZIP", icon: <Download className="h-3.5 w-3.5" />, onClick: onDownloadZip },
-          ].map((btn) => (
-            <button
-              key={btn.title}
-              type="button"
-              title={btn.title}
-              onClick={btn.onClick}
-              className={`p-1.5 rounded-lg transition ${
-                isDark
-                  ? "text-slate-400 hover:bg-white/[0.08] hover:text-white"
-                  : "text-slate-600 hover:bg-slate-200"
-              }`}
-            >
-              {btn.icon}
-            </button>
-          ))}
+          <button type="button" title="New File" onClick={() => startCreate("", false)} className={toolButtonClass}>
+            <FilePlus className="h-3.5 w-3.5" />
+          </button>
+          <button type="button" title="New Folder" onClick={() => startCreate("", true)} className={toolButtonClass}>
+            <FolderPlus className="h-3.5 w-3.5" />
+          </button>
+          <button type="button" title="Upload Files or .zip" onClick={() => uploadInputRef.current?.click()} className={toolButtonClass}>
+            <Upload className="h-3.5 w-3.5" />
+          </button>
+          <button type="button" title="Upload Folder" onClick={() => folderInputRef.current?.click()} className={toolButtonClass}>
+            <FolderUp className="h-3.5 w-3.5" />
+          </button>
+          <button type="button" title="Download Project ZIP" onClick={onDownloadZip} className={toolButtonClass}>
+            <Download className="h-3.5 w-3.5" />
+          </button>
           <input ref={uploadInputRef} type="file" multiple className="hidden" onChange={handleUploadFiles} />
           <input
             ref={folderInputRef}
             type="file"
             multiple
-            {...({ webkitdirectory: "", directory: "" } as React.InputHTMLAttributes<HTMLInputElement>)}
             className="hidden"
             onChange={handleUploadFiles}
           />
@@ -531,8 +448,8 @@ export const FileTree: React.FC<FileTreeProps> = ({
       <div className="flex-1 overflow-y-auto py-1.5">
         {renderInlineCreate("", 0)}
         {tree.length === 0 && !creating ? (
-          <div className="px-4 py-8 text-center text-xs text-slate-500 space-y-3">
-            <div className="mx-auto flex h-10 w-10 items-center justify-center rounded-2xl bg-indigo-500/10 border border-indigo-500/20 text-indigo-400">
+          <div className="px-4 py-8 text-center text-xs text-muted-foreground space-y-3">
+            <div className="mx-auto flex h-10 w-10 items-center justify-center rounded-2xl bg-primary/10 border border-primary/20 text-primary">
               <FolderUp className="h-5 w-5" />
             </div>
             <p className="leading-relaxed">
@@ -542,7 +459,7 @@ export const FileTree: React.FC<FileTreeProps> = ({
               <button
                 type="button"
                 onClick={() => folderInputRef.current?.click()}
-                className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-gradient-to-r from-indigo-600 to-violet-600 hover:from-indigo-500 hover:to-violet-500 px-3 py-2 text-xs font-semibold text-white shadow-glow transition"
+                className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-gradient-to-r from-primary to-primary hover:from-primary hover:to-primary px-3 py-2 text-xs font-semibold text-primary-foreground shadow-glow transition"
               >
                 <FolderUp className="h-3.5 w-3.5" />
                 Upload Folder
@@ -552,8 +469,8 @@ export const FileTree: React.FC<FileTreeProps> = ({
                 onClick={() => uploadInputRef.current?.click()}
                 className={`inline-flex items-center justify-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-medium transition ${
                   isDark
-                    ? "border-white/10 hover:bg-white/[0.06] text-slate-300"
-                    : "border-slate-300 hover:bg-slate-100 text-slate-700"
+                    ? "border-border/10 hover:bg-card/[0.06] text-foreground"
+                    : "border-border hover:bg-muted text-foreground"
                 }`}
               >
                 <Upload className="h-3.5 w-3.5" />
@@ -569,7 +486,7 @@ export const FileTree: React.FC<FileTreeProps> = ({
       {/* Footer Hint */}
       <div
         className={`px-3 py-2 border-t text-[10px] flex items-center justify-between ${
-          isDark ? "border-white/[0.07] text-slate-500" : "border-slate-200 text-slate-500"
+          isDark ? "border-border/[0.07] text-muted-foreground" : "border-border text-muted-foreground"
         }`}
       >
         <span>Right-click for actions</span>
@@ -578,21 +495,24 @@ export const FileTree: React.FC<FileTreeProps> = ({
 
       {/* Context Menu */}
       {ctxMenu && (
-        <div
-          className="fixed inset-0 z-50"
-          onClick={() => setCtxMenu(null)}
-          onContextMenu={(e) => {
-            e.preventDefault();
-            setCtxMenu(null);
-          }}
-        >
+        <>
+          <button
+            type="button"
+            aria-label="Close file actions"
+            className="fixed inset-0 z-50 cursor-default"
+            onClick={() => setCtxMenu(null)}
+            onContextMenu={(e) => {
+              e.preventDefault();
+              setCtxMenu(null);
+            }}
+          />
           <div
+            role="menu"
             style={{ top: ctxMenu.y, left: ctxMenu.x }}
-            onClick={(e) => e.stopPropagation()}
-            className={`fixed w-44 rounded-xl border shadow-2xl py-1.5 text-xs animate-scale-in ${
+            className={`fixed z-50 w-44 rounded-xl border shadow-2xl py-1.5 text-xs animate-scale-in ${
               isDark
-                ? "bg-[#121723] border-white/10 text-slate-200"
-                : "bg-white border-slate-200 text-slate-800"
+                ? "bg-popover border-border/10 text-foreground"
+                : "bg-card border-border text-foreground"
             }`}
           >
             {ctxMenu.node.is_folder && (
@@ -604,7 +524,7 @@ export const FileTree: React.FC<FileTreeProps> = ({
                     setCtxMenu(null);
                     startCreate(p, false);
                   }}
-                  className="w-full text-left px-3 py-1.5 hover:bg-indigo-500/20"
+                  className="w-full text-left px-3 py-1.5 hover:bg-primary/20"
                 >
                   New File
                 </button>
@@ -615,7 +535,7 @@ export const FileTree: React.FC<FileTreeProps> = ({
                     setCtxMenu(null);
                     startCreate(p, true);
                   }}
-                  className="w-full text-left px-3 py-1.5 hover:bg-indigo-500/20"
+                  className="w-full text-left px-3 py-1.5 hover:bg-primary/20"
                 >
                   New Subfolder
                 </button>
@@ -630,7 +550,7 @@ export const FileTree: React.FC<FileTreeProps> = ({
                     setCtxMenu(null);
                     onSetEntryFile(p);
                   }}
-                  className="w-full text-left px-3 py-1.5 hover:bg-indigo-500/20 text-emerald-400"
+                  className="w-full text-left px-3 py-1.5 hover:bg-primary/20 text-success"
                 >
                   Set as Main Entry
                 </button>
@@ -642,21 +562,21 @@ export const FileTree: React.FC<FileTreeProps> = ({
                 setCtxMenu(null);
                 startRename(n);
               }}
-              className="w-full text-left px-3 py-1.5 hover:bg-indigo-500/20"
+              className="w-full text-left px-3 py-1.5 hover:bg-primary/20"
             >
               Rename
             </button>
             <button
               type="button"
               onClick={() => {
-                navigator.clipboard.writeText(ctxMenu.node.path);
+                void navigator.clipboard.writeText(ctxMenu.node.path);
                 setCtxMenu(null);
               }}
-              className="w-full text-left px-3 py-1.5 hover:bg-indigo-500/20"
+              className="w-full text-left px-3 py-1.5 hover:bg-primary/20"
             >
               Copy Path
             </button>
-            <div className="my-1 border-t border-white/[0.08]" />
+            <div className="my-1 border-t border-border/[0.08]" />
             <button
               type="button"
               onClick={() => {
@@ -664,38 +584,29 @@ export const FileTree: React.FC<FileTreeProps> = ({
                 setCtxMenu(null);
                 setConfirmDeleteNode(n);
               }}
-              className="w-full text-left px-3 py-1.5 hover:bg-rose-500/20 text-rose-400"
+              className="w-full text-left px-3 py-1.5 hover:bg-destructive/20 text-destructive"
             >
               Delete
             </button>
           </div>
-        </div>
+        </>
       )}
 
-      {/* Delete Confirmation */}
-      {confirmDeleteNode && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-sm p-4 animate-fade-in">
-          <div
-            className={`w-full max-w-xs rounded-2xl border p-5 shadow-2xl space-y-3 animate-scale-in ${
-              isDark
-                ? "bg-[#121723] border-white/10 text-slate-100"
-                : "bg-white border-slate-200 text-slate-900"
-            }`}
-          >
-            <h4 className="text-sm font-semibold">
-              Delete {confirmDeleteNode.is_folder ? "folder" : "file"} "{confirmDeleteNode.name}"?
-            </h4>
-            <p className="text-xs text-slate-400 leading-relaxed">
+      <ModalShell
+        isOpen={confirmDeleteNode !== null}
+        onClose={() => setConfirmDeleteNode(null)}
+        title={confirmDeleteNode ? `Delete ${confirmDeleteNode.is_folder ? "folder" : "file"} "${confirmDeleteNode.name}"?` : "Delete item"}
+        maxWidth="max-w-xs"
+      >
+        {confirmDeleteNode && (
+          <div className="space-y-3">
+            <p className="text-xs text-muted-foreground leading-relaxed">
               {confirmDeleteNode.is_folder
                 ? "All files and subfolders inside this folder will be permanently deleted."
                 : "This file will be permanently removed from the project."}
             </p>
             <div className="flex justify-end gap-2 pt-1">
-              <button
-                type="button"
-                onClick={() => setConfirmDeleteNode(null)}
-                className="rounded-lg px-3 py-1.5 text-xs text-slate-400 hover:text-white"
-              >
+              <button type="button" onClick={() => setConfirmDeleteNode(null)} className="rounded-lg px-3 py-1.5 text-xs text-muted-foreground hover:text-foreground">
                 Cancel
               </button>
               <button
@@ -705,14 +616,14 @@ export const FileTree: React.FC<FileTreeProps> = ({
                   setConfirmDeleteNode(null);
                   await onDeleteNode(target);
                 }}
-                className="rounded-lg bg-rose-600 hover:bg-rose-500 px-3.5 py-1.5 text-xs font-semibold text-white"
+                className="rounded-lg bg-destructive px-3.5 py-1.5 text-xs font-semibold text-destructive-foreground hover:bg-destructive/90"
               >
                 Delete
               </button>
             </div>
           </div>
-        </div>
-      )}
+        )}
+      </ModalShell>
     </div>
   );
 };

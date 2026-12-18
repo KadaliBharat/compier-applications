@@ -1,4 +1,4 @@
-import React, { useEffect } from "react";
+import React, { useEffect, useId } from "react";
 import { X } from "lucide-react";
 
 interface ButtonProps extends React.ButtonHTMLAttributes<HTMLButtonElement> {
@@ -14,28 +14,28 @@ export const Button: React.FC<ButtonProps> = ({
   ...rest
 }) => {
   const sizes = {
-    xs: "px-2.5 py-1 text-[11px] rounded-lg gap-1",
-    sm: "px-3 py-1.5 text-xs rounded-xl gap-1.5",
-    md: "px-4 py-2.5 text-sm rounded-xl gap-2",
+    xs: "min-h-7 px-2.5 py-1 text-[11px] rounded-lg gap-1",
+    sm: "min-h-8 px-3 py-1.5 text-xs rounded-xl gap-1.5",
+    md: "min-h-10 px-4 py-2.5 text-sm rounded-xl gap-2",
   }[size];
 
   const variants = {
     primary:
-      "bg-gradient-to-r from-indigo-600 to-violet-600 hover:from-indigo-500 hover:to-violet-500 text-white font-semibold shadow-glow border border-indigo-400/20 active:scale-[0.98]",
+      "bg-gradient-to-r from-primary to-info text-primary-foreground font-semibold shadow-glow border border-primary/30 hover:brightness-110 active:scale-[0.98]",
     emerald:
-      "bg-gradient-to-r from-emerald-600 to-teal-500 hover:from-emerald-500 hover:to-teal-400 text-white font-semibold shadow-emerald-glow border border-emerald-400/20 active:scale-[0.98]",
+      "bg-gradient-to-r from-success to-info text-success-foreground font-semibold shadow-emerald-glow border border-success/30 hover:brightness-110 active:scale-[0.98]",
     secondary:
-      "bg-white/[0.04] hover:bg-white/[0.08] text-slate-200 border border-white/10 font-medium active:scale-[0.98]",
+      "bg-muted/70 hover:bg-accent text-foreground border border-border font-medium active:scale-[0.98]",
     ghost:
-      "bg-transparent hover:bg-white/[0.06] text-slate-300 hover:text-white font-medium",
+      "bg-transparent hover:bg-accent text-muted-foreground hover:text-accent-foreground font-medium",
     danger:
-      "bg-rose-600/90 hover:bg-rose-500 text-white font-semibold border border-rose-400/20 active:scale-[0.98]",
+      "bg-destructive hover:bg-destructive/90 text-destructive-foreground font-semibold border border-destructive/30 active:scale-[0.98]",
   }[variant];
 
   return (
     <button
       {...rest}
-      className={`inline-flex items-center justify-center transition-all duration-150 disabled:opacity-50 disabled:pointer-events-none ${sizes} ${variants} ${className}`}
+      className={`inline-flex shrink-0 items-center justify-center whitespace-nowrap transition-all duration-150 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background disabled:opacity-50 disabled:pointer-events-none ${sizes} ${variants} ${className}`}
     >
       {children}
     </button>
@@ -48,17 +48,17 @@ export const Badge: React.FC<{
   className?: string;
 }> = ({ tone = "slate", children, className = "" }) => {
   const tones = {
-    indigo: "bg-indigo-500/15 text-indigo-300 border-indigo-500/30",
-    emerald: "bg-emerald-500/15 text-emerald-300 border-emerald-500/30",
-    amber: "bg-amber-500/15 text-amber-300 border-amber-500/30",
-    rose: "bg-rose-500/15 text-rose-300 border-rose-500/30",
-    cyan: "bg-cyan-500/15 text-cyan-300 border-cyan-500/30",
-    slate: "bg-white/[0.06] text-slate-300 border-white/10",
+    indigo: "bg-primary/15 text-primary border-primary/30",
+    emerald: "bg-success/15 text-success border-success/30",
+    amber: "bg-warning/15 text-warning border-warning/30",
+    rose: "bg-destructive/15 text-destructive border-destructive/30",
+    cyan: "bg-info/15 text-info border-info/30",
+    slate: "bg-muted text-muted-foreground border-border",
   }[tone];
 
   return (
     <span
-      className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11px] font-medium ${tones} ${className}`}
+      className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11px] font-semibold tracking-tight ${tones} ${className}`}
     >
       {children}
     </span>
@@ -71,9 +71,9 @@ export const SurfaceCard: React.FC<{
   hover?: boolean;
 }> = ({ children, className = "", hover = false }) => (
   <div
-    className={`rounded-2xl border border-white/[0.08] bg-[#0f131d]/90 backdrop-blur-md shadow-xl ${
+    className={`rounded-2xl border border-border bg-card/95 text-card-foreground shadow-xl shadow-background/20 ${
       hover
-        ? "transition-all duration-200 hover:-translate-y-0.5 hover:border-indigo-500/30 hover:shadow-glow"
+        ? "transition-all duration-200 hover:-translate-y-0.5 hover:border-primary/40 hover:shadow-glow"
         : ""
     } ${className}`}
   >
@@ -82,7 +82,7 @@ export const SurfaceCard: React.FC<{
 );
 
 export const Skeleton: React.FC<{ className?: string }> = ({ className = "" }) => (
-  <div className={`animate-pulse rounded-xl bg-white/[0.06] ${className}`} />
+  <div aria-hidden="true" className={`animate-pulse rounded-xl bg-muted ${className}`} />
 );
 
 export const ModalShell: React.FC<{
@@ -92,6 +92,8 @@ export const ModalShell: React.FC<{
   maxWidth?: string;
   children: React.ReactNode;
 }> = ({ isOpen, onClose, title, maxWidth = "max-w-md", children }) => {
+  const titleId = useId();
+
   useEffect(() => {
     if (!isOpen) return;
     const onKey = (e: KeyboardEvent) => {
@@ -104,21 +106,30 @@ export const ModalShell: React.FC<{
   if (!isOpen) return null;
 
   return (
-    <div
-      onClick={onClose}
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-sm p-4 animate-fade-in"
-    >
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-background/85 backdrop-blur-sm p-4 animate-fade-in">
+      <button
+        type="button"
+        tabIndex={-1}
+        aria-label="Close dialog backdrop"
+        onClick={onClose}
+        className="absolute inset-0 cursor-default"
+      />
       <div
-        onClick={(e) => e.stopPropagation()}
-        className={`relative w-full ${maxWidth} rounded-2xl border border-white/10 bg-[#0f131d] p-6 shadow-2xl animate-scale-in`}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby={title ? titleId : undefined}
+        className={`relative w-full ${maxWidth} max-h-[90vh] overflow-y-auto rounded-2xl border border-border bg-popover p-6 text-popover-foreground shadow-2xl animate-scale-in`}
       >
         {title && (
-          <div className="flex items-center justify-between mb-4">
-            <h3 className="text-base font-semibold text-white tracking-tight">{title}</h3>
+          <div className="mb-4 flex items-center justify-between gap-4">
+            <h3 id={titleId} className="text-base font-semibold tracking-tight text-foreground">
+              {title}
+            </h3>
             <button
               type="button"
               onClick={onClose}
-              className="rounded-lg p-1 text-slate-400 hover:bg-white/[0.08] hover:text-white transition"
+              aria-label="Close dialog"
+              className="rounded-lg p-1.5 text-muted-foreground transition hover:bg-accent hover:text-accent-foreground"
             >
               <X className="h-4 w-4" />
             </button>
@@ -154,14 +165,15 @@ export const Avatar: React.FC<{
       <img
         src={src}
         alt={name}
-        className={`${dims} rounded-full object-cover ring-2 ring-indigo-500/30 shrink-0`}
+        className={`${dims} shrink-0 rounded-full object-cover ring-2 ring-primary/30`}
       />
     );
   }
 
   return (
     <div
-      className={`${dims} rounded-full bg-gradient-to-br from-indigo-500 via-violet-500 to-cyan-400 flex items-center justify-center font-bold text-white ring-2 ring-white/10 shrink-0`}
+      aria-hidden="true"
+      className={`${dims} flex shrink-0 items-center justify-center rounded-full bg-gradient-to-br from-primary via-primary to-info font-bold text-primary-foreground ring-2 ring-border`}
     >
       {initials}
     </div>
@@ -173,18 +185,17 @@ export function evaluatePasswordStrength(pw: string): {
   label: string;
   color: string;
 } {
-  if (!pw) return { score: 0, label: "", color: "bg-slate-700" };
+  if (!pw) return { score: 0, label: "", color: "bg-muted" };
   let score = 0;
   if (pw.length >= 8) score++;
   if (pw.length >= 12) score++;
   if (/[A-Z]/.test(pw) && /[a-z]/.test(pw)) score++;
   if (/[0-9]/.test(pw) && /[^A-Za-z0-9]/.test(pw)) score++;
-  const clamped = Math.min(4, Math.max(1, score)) as 1 | 2 | 3 | 4;
-  const map = {
-    1: { label: "Weak", color: "bg-rose-500" },
-    2: { label: "Fair", color: "bg-amber-500" },
-    3: { label: "Good", color: "bg-cyan-400" },
-    4: { label: "Strong", color: "bg-emerald-500" },
-  }[clamped];
-  return { score: clamped, ...map };
+  const levels: Array<{ score: 1 | 2 | 3 | 4; label: string; color: string }> = [
+    { score: 1, label: "Weak", color: "bg-destructive" },
+    { score: 2, label: "Fair", color: "bg-warning" },
+    { score: 3, label: "Good", color: "bg-info" },
+    { score: 4, label: "Strong", color: "bg-success" },
+  ];
+  return levels[Math.min(3, Math.max(0, score - 1))]!;
 }

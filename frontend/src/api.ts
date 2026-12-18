@@ -17,9 +17,20 @@ import {
 
 let cachedCsrfToken = "";
 
+function readBaseUrl(value: unknown): string {
+  return typeof value === "string" ? value.trim().replace(/\/+$/, "") : "";
+}
+
+const API_BASE_URL = readBaseUrl(import.meta.env["VITE_API_BASE_URL"]);
+const WS_BASE_URL = readBaseUrl(import.meta.env["VITE_WS_BASE_URL"]);
+
+function apiUrl(path: string): string {
+  return `${API_BASE_URL}${path}`;
+}
+
 function readCookie(name: string): string {
   const match = document.cookie.match(new RegExp(`(?:^|; )${name}=([^;]*)`));
-  return match ? decodeURIComponent(match[1]) : "";
+  return match?.[1] ? decodeURIComponent(match[1]) : "";
 }
 
 export function setCsrfToken(token: string): void {
@@ -66,35 +77,31 @@ function mapHttpErrorMessage(path: string, status: number, serverDetail?: string
   return "Something went wrong. Please try again later.";
 }
 
-async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
+function request<T>(path: string, options?: RequestInit): Promise<T>;
+async function request<T>(path: string, options: RequestInit = {}): Promise<T | undefined> {
   const method = (options.method || "GET").toUpperCase();
-  const headers: Record<string, string> = {
-    "Content-Type": "application/json",
-    ...(options.headers as Record<string, string> | undefined),
-  };
+  const headers = new Headers(options.headers);
+  if (!headers.has("Content-Type")) headers.set("Content-Type", "application/json");
 
   if (method !== "GET" && method !== "HEAD" && method !== "OPTIONS") {
     const csrf = readCookie("codz_csrf") || cachedCsrfToken;
     if (csrf) {
-      headers["X-CSRF-Token"] = csrf;
+      headers.set("X-CSRF-Token", csrf);
     }
   }
 
-  let res: Response;
   const maxAttempts = method === "GET" ? 2 : 1;
-  let lastNetworkErr: unknown = null;
   let response: Response | null = null;
 
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
     try {
-      response = await fetch(path, {
+      response = await fetch(apiUrl(path), {
         ...options,
         credentials: "include",
         headers,
       });
       break;
-    } catch (err) {
-      lastNetworkErr = err;
+    } catch {
       if (attempt < maxAttempts) {
         await new Promise((r) => setTimeout(r, 250));
       }
@@ -110,7 +117,7 @@ async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
       0
     );
   }
-  res = response;
+  const res = response;
 
   if (!res.ok) {
     let rawDetail = "";
@@ -131,9 +138,9 @@ async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
   }
 
   if (res.status === 204) {
-    return undefined as T;
+    return undefined;
   }
-  return res.json() as Promise<T>;
+  return res.json();
 }
 
 export const api = {
@@ -365,6 +372,12 @@ export const api = {
 };
 
 export function getRunnerWsUrl(): string {
+  if (WS_BASE_URL) return `${WS_BASE_URL}/ws/run`;
+  if (API_BASE_URL) {
+    const wsProtocol = API_BASE_URL.startsWith("https:") ? "wss:" : "ws:";
+    const withoutProtocol = API_BASE_URL.replace(/^https?:\/\//, "");
+    return `${wsProtocol}//${withoutProtocol}/ws/run`;
+  }
   const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
   return `${proto}//${window.location.host}/ws/run`;
 }

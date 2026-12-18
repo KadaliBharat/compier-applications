@@ -2,28 +2,123 @@
 @tailwind components;
 @tailwind utilities;
 
-* {
-  box-sizing: border-box;
+:root {
+  --radius: 0.75rem;
+  --c-background: 245 247 252;
+  --c-foreground: 20 26 43;
+  --c-card: 255 255 255;
+  --c-card-foreground: 20 26 43;
+  --c-popover: 255 255 255;
+  --c-popover-foreground: 20 26 43;
+  --c-primary: 106 73 235;
+  --c-primary-foreground: 250 250 253;
+  --c-secondary: 233 233 252;
+  --c-secondary-foreground: 68 52 147;
+  --c-muted: 235 238 247;
+  --c-muted-foreground: 91 99 120;
+  --c-accent: 232 232 255;
+  --c-accent-foreground: 68 49 152;
+  --c-destructive: 223 32 46;
+  --c-destructive-foreground: 253 249 248;
+  --c-border: 214 218 231;
+  --c-input: 206 212 227;
+  --c-ring: 115 95 233;
+  --c-success: 0 148 77;
+  --c-success-foreground: 245 252 247;
+  --c-warning: 220 137 0;
+  --c-warning-foreground: 49 24 5;
+  --c-info: 0 152 192;
+  --c-info-foreground: 243 252 255;
+  --c-editor: 248 250 254;
+  --c-editor-foreground: 27 33 51;
+  --c-panel: 237 240 249;
+  --c-panel-foreground: 27 33 51;
+  --primary: rgb(106 73 235);
+  --info: rgb(0 152 192);
 }
 
-html,
-body,
-#root {
-  height: 100%;
-  margin: 0;
-  padding: 0;
-  font-feature-settings: "cv02", "cv03", "cv04", "cv11";
+.dark {
+  color-scheme: dark;
+  --c-background: 9 13 24;
+  --c-foreground: 232 235 244;
+  --c-card: 17 22 38;
+  --c-card-foreground: 232 235 244;
+  --c-popover: 20 26 43;
+  --c-popover-foreground: 232 235 244;
+  --c-primary: 138 121 255;
+  --c-primary-foreground: 250 250 253;
+  --c-secondary: 36 35 60;
+  --c-secondary-foreground: 207 207 251;
+  --c-muted: 28 33 48;
+  --c-muted-foreground: 144 152 175;
+  --c-accent: 43 40 77;
+  --c-accent-foreground: 218 219 252;
+  --c-destructive: 241 77 76;
+  --c-destructive-foreground: 253 249 248;
+  --c-border: 44 50 69;
+  --c-input: 50 58 80;
+  --c-ring: 144 131 255;
+  --c-success: 53 193 119;
+  --c-success-foreground: 1 18 7;
+  --c-warning: 240 177 53;
+  --c-warning-foreground: 36 16 1;
+  --c-info: 54 193 221;
+  --c-info-foreground: 0 16 21;
+  --c-editor: 7 10 19;
+  --c-editor-foreground: 224 228 239;
+  --c-panel: 14 18 31;
+  --c-panel-foreground: 224 228 239;
+  --primary: rgb(138 121 255);
+  --info: rgb(54 193 221);
 }
 
-/* Subtle developer grid pattern */
+@layer base {
+  * {
+    box-sizing: border-box;
+    border-color: rgb(var(--c-border));
+    scrollbar-width: thin;
+    scrollbar-color: rgb(var(--c-muted-foreground) / 0.35) transparent;
+  }
+
+  html,
+  body,
+  #root {
+    height: 100%;
+    min-height: 100%;
+    margin: 0;
+    padding: 0;
+  }
+
+  body {
+    background-color: rgb(var(--c-background));
+    color: rgb(var(--c-foreground));
+    font-feature-settings: "cv02", "cv03", "cv04", "cv11";
+  }
+
+  button,
+  [role="button"] {
+    outline-offset: 3px;
+  }
+
+  :focus-visible {
+    outline: 2px solid rgb(var(--c-ring));
+    outline-offset: 2px;
+  }
+}
+
 .bg-dev-grid {
   background-image:
-    linear-gradient(to right, rgba(148, 163, 184, 0.05) 1px, transparent 1px),
-    linear-gradient(to bottom, rgba(148, 163, 184, 0.05) 1px, transparent 1px);
+    linear-gradient(to right, rgb(var(--c-primary) / 0.09) 1px, transparent 1px),
+    linear-gradient(to bottom, rgb(var(--c-primary) / 0.09) 1px, transparent 1px);
   background-size: 32px 32px;
 }
 
-/* Slim modern scrollbars */
+.codz-ambient {
+  background:
+    radial-gradient(circle at 12% 12%, rgb(var(--c-primary) / 0.22), transparent 38%),
+    radial-gradient(circle at 88% 80%, rgb(var(--c-info) / 0.14), transparent 38%);
+}
+
 ::-webkit-scrollbar {
   width: 6px;
   height: 6px;
@@ -32,11 +127,11 @@ body,
   background: transparent;
 }
 ::-webkit-scrollbar-thumb {
-  background: rgba(148, 163, 184, 0.22);
+  background: rgb(var(--c-muted-foreground) / 0.25);
   border-radius: 9999px;
 }
 ::-webkit-scrollbar-thumb:hover {
-  background: rgba(148, 163, 184, 0.42);
+  background: rgb(var(--c-muted-foreground) / 0.45);
 }
 
 @media (prefers-reduced-motion: reduce) {

@@ -84,13 +84,13 @@ export const ConsolePanel: React.FC<ConsolePanelProps> = ({
   return (
     <div
       className={`flex flex-col h-full ${dock === "right" ? "border-l" : "border-t"} ${
-        isDark ? "bg-[#090c12] border-white/[0.07]" : "bg-white border-slate-200"
+        isDark ? "bg-editor border-border/[0.07]" : "bg-card border-border"
       }`}
     >
       {/* Tabs Header */}
       <div
         className={`flex items-center justify-between px-2.5 py-2 border-b ${
-          isDark ? "bg-[#0b0e15] border-white/[0.07]" : "bg-slate-50 border-slate-200"
+          isDark ? "bg-background border-border/[0.07]" : "bg-muted border-border"
         }`}
       >
         <div className="flex items-center gap-1">
@@ -100,15 +100,15 @@ export const ConsolePanel: React.FC<ConsolePanelProps> = ({
             className={`flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-medium transition ${
               tab === "console"
                 ? isDark
-                  ? "bg-white/[0.08] text-white"
-                  : "bg-white text-slate-900 shadow-sm"
-                : "text-slate-400 hover:text-slate-200"
+                  ? "bg-card/[0.08] text-primary-foreground"
+                  : "bg-card text-foreground shadow-sm"
+                : "text-muted-foreground hover:text-foreground"
             }`}
           >
-            <Terminal className="h-3.5 w-3.5 text-emerald-400" />
+            <Terminal className="h-3.5 w-3.5 text-success" />
             <span>Console</span>
             {runState !== "idle" && (
-              <span className="h-2 w-2 rounded-full bg-emerald-400 animate-pulse" />
+              <span className="h-2 w-2 rounded-full bg-success animate-pulse" />
             )}
           </button>
 
@@ -118,14 +118,14 @@ export const ConsolePanel: React.FC<ConsolePanelProps> = ({
             className={`flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-medium transition ${
               tab === "stdin"
                 ? isDark
-                  ? "bg-white/[0.08] text-white"
-                  : "bg-white text-slate-900 shadow-sm"
-                : "text-slate-400 hover:text-slate-200"
+                  ? "bg-card/[0.08] text-primary-foreground"
+                  : "bg-card text-foreground shadow-sm"
+                : "text-muted-foreground hover:text-foreground"
             }`}
           >
-            <Keyboard className="h-3.5 w-3.5 text-cyan-400" />
+            <Keyboard className="h-3.5 w-3.5 text-info" />
             <span>Input</span>
-            {stdinPreset.trim() && <span className="h-1.5 w-1.5 rounded-full bg-cyan-400" />}
+            {stdinPreset.trim() && <span className="h-1.5 w-1.5 rounded-full bg-info" />}
           </button>
 
           <button
@@ -134,12 +134,12 @@ export const ConsolePanel: React.FC<ConsolePanelProps> = ({
             className={`flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-medium transition ${
               tab === "notes"
                 ? isDark
-                  ? "bg-white/[0.08] text-white"
-                  : "bg-white text-slate-900 shadow-sm"
-                : "text-slate-400 hover:text-slate-200"
+                  ? "bg-card/[0.08] text-primary-foreground"
+                  : "bg-card text-foreground shadow-sm"
+                : "text-muted-foreground hover:text-foreground"
             }`}
           >
-            <FileText className="h-3.5 w-3.5 text-violet-400" />
+            <FileText className="h-3.5 w-3.5 text-primary" />
             <span>Notes</span>
           </button>
         </div>
@@ -150,7 +150,7 @@ export const ConsolePanel: React.FC<ConsolePanelProps> = ({
               type="button"
               onClick={onStop}
               title="Stop process"
-              className="inline-flex items-center gap-1 rounded-lg bg-rose-600/90 hover:bg-rose-500 px-2 py-1 text-[11px] font-semibold text-white transition mr-1"
+              className="inline-flex items-center gap-1 rounded-lg bg-destructive/90 hover:bg-destructive px-2 py-1 text-[11px] font-semibold text-primary-foreground transition mr-1"
             >
               <Square className="h-2.5 w-2.5 fill-current" />
               Stop
@@ -162,15 +162,15 @@ export const ConsolePanel: React.FC<ConsolePanelProps> = ({
                 type="button"
                 title="Copy output"
                 onClick={handleCopy}
-                className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-white/[0.08] transition"
+                className="p-1.5 rounded-lg text-muted-foreground hover:text-primary-foreground hover:bg-card/[0.08] transition"
               >
-                {copied ? <Check className="h-3.5 w-3.5 text-emerald-400" /> : <Copy className="h-3.5 w-3.5" />}
+                {copied ? <Check className="h-3.5 w-3.5 text-success" /> : <Copy className="h-3.5 w-3.5" />}
               </button>
               <button
                 type="button"
                 title="Clear console"
                 onClick={onClearConsole}
-                className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-white/[0.08] transition"
+                className="p-1.5 rounded-lg text-muted-foreground hover:text-primary-foreground hover:bg-card/[0.08] transition"
               >
                 <Trash2 className="h-3.5 w-3.5" />
               </button>
@@ -180,7 +180,7 @@ export const ConsolePanel: React.FC<ConsolePanelProps> = ({
             type="button"
             onClick={onToggleDock}
             title={dock === "right" ? "Move console to bottom" : "Move console to right"}
-            className="hidden md:inline-flex p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-white/[0.08] transition"
+            className="hidden md:inline-flex p-1.5 rounded-lg text-muted-foreground hover:text-primary-foreground hover:bg-card/[0.08] transition"
           >
             {dock === "right" ? <PanelBottom className="h-3.5 w-3.5" /> : <PanelRight className="h-3.5 w-3.5" />}
           </button>
@@ -188,7 +188,7 @@ export const ConsolePanel: React.FC<ConsolePanelProps> = ({
             type="button"
             onClick={onCollapse}
             title="Hide console panel"
-            className="hidden md:inline-flex p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-white/[0.08] transition"
+            className="hidden md:inline-flex p-1.5 rounded-lg text-muted-foreground hover:text-primary-foreground hover:bg-card/[0.08] transition"
           >
             <X className="h-3.5 w-3.5" />
           </button>
@@ -199,19 +199,28 @@ export const ConsolePanel: React.FC<ConsolePanelProps> = ({
       {tab === "console" && (
         <div className="flex-1 flex flex-col min-h-0">
           <div
+            role="button"
+            tabIndex={0}
+            aria-label="Console output. Focus program input while running."
             onClick={() => runState === "running" && inputRef.current?.focus()}
+            onKeyDown={(event) => {
+              if (runState === "running" && (event.key === "Enter" || event.key === " ")) {
+                event.preventDefault();
+                inputRef.current?.focus();
+              }
+            }}
             className={`flex-1 overflow-y-auto p-3.5 font-mono text-[13px] leading-relaxed whitespace-pre-wrap break-words ${
-              isDark ? "text-slate-100" : "text-slate-800"
+              isDark ? "text-foreground" : "text-foreground"
             }`}
           >
             {chunks.length === 0 ? (
-              <div className="h-full flex flex-col items-center justify-center text-center px-4 text-slate-500 space-y-2.5">
-                <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-white/[0.04] border border-white/[0.07] text-slate-400">
+              <div className="h-full flex flex-col items-center justify-center text-center px-4 text-muted-foreground space-y-2.5">
+                <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-card/[0.04] border border-border/[0.07] text-muted-foreground">
                   <Terminal className="h-4 w-4" />
                 </div>
                 <div className="text-xs max-w-[230px] leading-relaxed">
-                  Click <span className="text-emerald-400 font-semibold">Run</span> or press{" "}
-                  <kbd className="px-1.5 py-0.5 rounded bg-white/[0.06] text-slate-300 border border-white/10 text-[10px]">
+                  Click <span className="text-success font-semibold">Run</span> or press{" "}
+                  <kbd className="px-1.5 py-0.5 rounded bg-card/[0.06] text-foreground border border-border/10 text-[10px]">
                     Ctrl+Enter
                   </kbd>{" "}
                   to execute in the sandbox.
@@ -223,14 +232,14 @@ export const ConsolePanel: React.FC<ConsolePanelProps> = ({
                   key={c.id}
                   className={
                     c.kind === "system"
-                      ? "text-amber-400/90"
+                      ? "text-warning/90"
                       : c.kind === "stderr"
-                      ? "text-rose-400"
+                      ? "text-destructive"
                       : c.kind === "stdin"
-                      ? "text-cyan-400 font-semibold"
+                      ? "text-info font-semibold"
                       : isDark
-                      ? "text-slate-100"
-                      : "text-slate-900"
+                      ? "text-foreground"
+                      : "text-foreground"
                   }
                 >
                   {c.text}
@@ -244,10 +253,10 @@ export const ConsolePanel: React.FC<ConsolePanelProps> = ({
           <form
             onSubmit={handleSendLine}
             className={`flex items-center gap-2 px-3 py-2 border-t ${
-              isDark ? "bg-[#0b0e15] border-white/[0.07]" : "bg-slate-50 border-slate-200"
+              isDark ? "bg-background border-border/[0.07]" : "bg-muted border-border"
             }`}
           >
-            <span className="font-mono text-xs text-emerald-400 font-bold">&gt;</span>
+            <span className="font-mono text-xs text-success font-bold">&gt;</span>
             <input
               ref={inputRef}
               type="text"
@@ -261,15 +270,15 @@ export const ConsolePanel: React.FC<ConsolePanelProps> = ({
               }
               className={`flex-1 bg-transparent font-mono text-xs focus:outline-none ${
                 isDark
-                  ? "text-white placeholder-slate-600 disabled:text-slate-600"
-                  : "text-slate-900 placeholder-slate-400"
+                  ? "text-primary-foreground placeholder-muted-foreground disabled:text-muted-foreground"
+                  : "text-foreground placeholder-muted-foreground"
               }`}
             />
             {runState === "running" && (
               <>
                 <button
                   type="submit"
-                  className="inline-flex items-center gap-1 rounded-lg bg-indigo-600 hover:bg-indigo-500 px-2.5 py-1 text-[11px] font-semibold text-white"
+                  className="inline-flex items-center gap-1 rounded-lg bg-primary hover:bg-primary px-2.5 py-1 text-[11px] font-semibold text-primary-foreground"
                 >
                   Send
                   <CornerDownLeft className="h-3 w-3" />
@@ -278,7 +287,7 @@ export const ConsolePanel: React.FC<ConsolePanelProps> = ({
                   type="button"
                   onClick={onSendEof}
                   title="Send End-of-File (Ctrl+D)"
-                  className="rounded-lg border border-white/10 hover:bg-white/[0.08] px-2 py-1 text-[11px] text-slate-300"
+                  className="rounded-lg border border-border/10 hover:bg-card/[0.08] px-2 py-1 text-[11px] text-foreground"
                 >
                   EOF
                 </button>
@@ -290,18 +299,18 @@ export const ConsolePanel: React.FC<ConsolePanelProps> = ({
 
       {tab === "stdin" && (
         <div className="flex-1 flex flex-col p-4 gap-2.5">
-          <p className="text-xs text-slate-400 leading-relaxed">
+          <p className="text-xs text-muted-foreground leading-relaxed">
             Pre-fill standard input lines before clicking{" "}
-            <span className="text-emerald-400 font-medium">Run</span> (for Scanner / input() test cases).
+            <span className="text-success font-medium">Run</span> (for Scanner / input() test cases).
           </p>
           <textarea
             value={stdinPreset}
             onChange={(e) => onChangeStdinPreset(e.target.value)}
             placeholder={"Example:\n6\nAlice"}
-            className={`flex-1 w-full resize-none rounded-xl border p-3 font-mono text-xs focus:border-indigo-500 focus:outline-none ${
+            className={`flex-1 w-full resize-none rounded-xl border p-3 font-mono text-xs focus:border-primary focus:outline-none ${
               isDark
-                ? "bg-[#0b0e15] border-white/10 text-slate-100 placeholder-slate-600"
-                : "bg-slate-50 border-slate-200 text-slate-900 placeholder-slate-400"
+                ? "bg-background border-border/10 text-foreground placeholder-muted-foreground"
+                : "bg-muted border-border text-foreground placeholder-muted-foreground"
             }`}
           />
         </div>
@@ -309,17 +318,17 @@ export const ConsolePanel: React.FC<ConsolePanelProps> = ({
 
       {tab === "notes" && (
         <div className="flex-1 flex flex-col p-4 gap-2.5">
-          <p className="text-xs text-slate-400 leading-relaxed">
+          <p className="text-xs text-muted-foreground leading-relaxed">
             Project scratchpad (autosaved with your workspace).
           </p>
           <textarea
             value={notes}
             onChange={(e) => onChangeNotes(e.target.value)}
             placeholder="Write algorithm notes, time complexity, or problem links..."
-            className={`flex-1 w-full resize-none rounded-xl border p-3 font-mono text-xs focus:border-indigo-500 focus:outline-none ${
+            className={`flex-1 w-full resize-none rounded-xl border p-3 font-mono text-xs focus:border-primary focus:outline-none ${
               isDark
-                ? "bg-[#0b0e15] border-white/10 text-slate-100 placeholder-slate-600"
-                : "bg-slate-50 border-slate-200 text-slate-900 placeholder-slate-400"
+                ? "bg-background border-border/10 text-foreground placeholder-muted-foreground"
+                : "bg-muted border-border text-foreground placeholder-muted-foreground"
             }`}
           />
         </div>
@@ -329,20 +338,20 @@ export const ConsolePanel: React.FC<ConsolePanelProps> = ({
       <div
         className={`flex items-center justify-between px-3 py-1.5 border-t text-[11px] ${
           isDark
-            ? "bg-[#0b0e15] border-white/[0.07] text-slate-400"
-            : "bg-slate-50 border-slate-200 text-slate-600"
+            ? "bg-background border-border/[0.07] text-muted-foreground"
+            : "bg-muted border-border text-muted-foreground"
         }`}
       >
         <div className="flex items-center gap-2">
           {runState === "compiling" && (
-            <span className="inline-flex items-center gap-1.5 text-amber-400 font-medium">
-              <span className="h-1.5 w-1.5 rounded-full bg-amber-400 animate-pulse" />
+            <span className="inline-flex items-center gap-1.5 text-warning font-medium">
+              <span className="h-1.5 w-1.5 rounded-full bg-warning animate-pulse" />
               Compiling...
             </span>
           )}
           {runState === "running" && (
-            <span className="inline-flex items-center gap-1.5 text-emerald-400 font-medium">
-              <span className="h-1.5 w-1.5 rounded-full bg-emerald-400 animate-pulse" />
+            <span className="inline-flex items-center gap-1.5 text-success font-medium">
+              <span className="h-1.5 w-1.5 rounded-full bg-success animate-pulse" />
               Running...
             </span>
           )}
@@ -350,8 +359,8 @@ export const ConsolePanel: React.FC<ConsolePanelProps> = ({
             <span
               className={`inline-flex items-center gap-1.5 rounded-full px-2 py-0.5 text-[10px] font-semibold ${
                 exitInfo.code === 0
-                  ? "bg-emerald-500/15 text-emerald-400"
-                  : "bg-rose-500/15 text-rose-400"
+                  ? "bg-success/15 text-success"
+                  : "bg-destructive/15 text-destructive"
               }`}
             >
               Exit {exitInfo.code} · {exitInfo.durationMs}ms
@@ -359,7 +368,7 @@ export const ConsolePanel: React.FC<ConsolePanelProps> = ({
           )}
           {runState === "idle" && !exitInfo && <span>Ready</span>}
         </div>
-        <span className="text-slate-500">Sandboxed · 12s limit</span>
+        <span className="text-muted-foreground">Sandboxed · 12s limit</span>
       </div>
     </div>
   );

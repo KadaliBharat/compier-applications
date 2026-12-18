@@ -140,81 +140,82 @@ export const AuthModal: React.FC<AuthModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#05070c]/90 backdrop-blur-md p-3 sm:p-6 overflow-y-auto animate-fade-in">
-      {/* Ambient Mesh Glow */}
-      <div
-        className="pointer-events-none fixed inset-0"
-        style={{
-          background:
-            "radial-gradient(circle at 15% 20%, rgba(99, 102, 241, 0.18), transparent 40%), radial-gradient(circle at 85% 80%, rgba(34, 211, 238, 0.14), transparent 40%)",
-        }}
-      />
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-background/90 backdrop-blur-md p-3 sm:p-6 overflow-y-auto animate-fade-in">
+      <div className="codz-ambient pointer-events-none fixed inset-0" />
 
-      <div className="relative w-full max-w-5xl rounded-3xl border border-white/10 bg-[#0b0e16]/95 shadow-2xl overflow-hidden grid grid-cols-1 lg:grid-cols-12 animate-scale-in">
+      <div role="dialog" aria-modal="true" aria-label="Codz account access" className="relative grid w-full max-w-5xl grid-cols-1 overflow-hidden rounded-3xl border border-border bg-background/95 shadow-2xl animate-scale-in lg:grid-cols-12">
         {/* Close button */}
         <button
           type="button"
           onClick={onClose}
           title="Close and continue in Guest Editor"
-          className="absolute right-4 top-4 z-20 rounded-xl border border-white/10 bg-white/[0.04] p-2 text-slate-400 hover:bg-white/[0.1] hover:text-white transition"
+          aria-label="Close and continue in Guest Editor"
+          className="absolute right-4 top-4 z-20 rounded-xl border border-border bg-card p-2 text-muted-foreground transition hover:bg-accent hover:text-accent-foreground"
         >
           <X className="h-4 w-4" />
         </button>
 
         {/* Left Developer Showcase Column */}
-        <div className="hidden lg:flex lg:col-span-6 flex-col justify-between p-9 bg-gradient-to-br from-[#0e1322] via-[#0b0f1a] to-[#080b12] border-r border-white/[0.07] relative overflow-hidden">
+        <div className="hidden lg:flex lg:col-span-6 flex-col justify-between p-9 bg-gradient-to-br from-card via-background to-editor border-r border-border/[0.07] relative overflow-hidden">
           <div className="bg-dev-grid absolute inset-0 opacity-60 pointer-events-none" />
           <div className="relative z-10 space-y-6">
             <BrandLogo size="lg" />
             <div>
-              <Badge tone="cyan" className="mb-3">
-                OpenJDK 21 · Python 3
+              <Badge tone="amber" className="mb-3">
+                Learn by building · Java 21 · Python 3
               </Badge>
-              <h1 className="text-3xl font-extrabold tracking-tight text-white leading-tight">
-                Code, compile &amp; organize projects in the cloud.
+              <h1 className="text-3xl font-extrabold leading-tight tracking-tight text-foreground">
+                Your next breakthrough starts with one line of code.
               </h1>
-              <p className="mt-2.5 text-sm text-slate-400 leading-relaxed">
-                A distraction-free developer environment with nested folders, Monaco IntelliSense, live interactive stdin, and isolated execution.
+              <p className="mt-3 text-sm leading-relaxed text-muted-foreground">
+                Write, run, and understand your programs in a guided workspace with cloud projects, live input, and clear execution feedback.
               </p>
+              <div className="mt-4 grid grid-cols-3 gap-2" aria-label="Learning workflow">
+                {["1 · Write", "2 · Run", "3 · Learn"].map((step) => (
+                  <span key={step} className="rounded-lg border border-primary/20 bg-primary/10 px-2 py-1.5 text-center text-[10px] font-bold text-primary">
+                    {step}
+                  </span>
+                ))}
+              </div>
             </div>
 
             {/* Simulated Live Code Card */}
-            <div className="rounded-2xl border border-white/10 bg-[#07090e]/95 shadow-2xl overflow-hidden">
-              <div className="flex items-center justify-between px-4 py-2.5 border-b border-white/[0.07] bg-white/[0.02]">
+            <div className="rounded-2xl border border-border/10 bg-editor/95 shadow-2xl overflow-hidden">
+              <div className="flex items-center justify-between px-4 py-2.5 border-b border-border/[0.07] bg-card/[0.02]">
                 <div className="flex items-center gap-1.5">
-                  <span className="h-2.5 w-2.5 rounded-full bg-rose-500/80" />
-                  <span className="h-2.5 w-2.5 rounded-full bg-amber-500/80" />
-                  <span className="h-2.5 w-2.5 rounded-full bg-emerald-500/80" />
-                  <span className="ml-2 font-mono text-[11px] text-slate-400">src/Main.java</span>
+                  <span className="h-2.5 w-2.5 rounded-full bg-destructive/80" />
+                  <span className="h-2.5 w-2.5 rounded-full bg-warning/80" />
+                  <span className="h-2.5 w-2.5 rounded-full bg-success/80" />
+                  <span className="ml-2 font-mono text-[11px] text-muted-foreground">src/Main.java</span>
                 </div>
-                <span className="rounded-md bg-emerald-500/15 px-2 py-0.5 font-mono text-[10px] font-semibold text-emerald-400">
+                <span className="rounded-md bg-success/15 px-2 py-0.5 font-mono text-[10px] font-semibold text-success">
                   Exit 0 · 84ms
                 </span>
               </div>
-              <pre className="p-4 font-mono text-[12px] leading-relaxed text-slate-300 overflow-hidden">
-                <span className="text-violet-400">public class</span>{" "}
-                <span className="text-cyan-300">Main</span> {"{\n"}
+              <pre className="p-4 font-mono text-[12px] leading-relaxed text-foreground overflow-hidden">
+                <span className="text-primary">public class</span>{" "}
+                <span className="text-info">Main</span> {"{\n"}
                 {"    "}
-                <span className="text-violet-400">public static void</span>{" "}
-                <span className="text-indigo-300">main</span>(String[] args) {"{\n"}
-                {"        "}System.out.println(<span className="text-emerald-300">"Hello, World!"</span>);{"\n"}
-                {"        "}System.out.println(<span className="text-emerald-300">"Welcome to Codz!"</span>);{"\n"}
+                <span className="text-primary">public static void</span>{" "}
+                <span className="text-primary">main</span>(String[] args) {"{\n"}
+                {"        "}System.out.println(<span className="text-success">"Hello, World!"</span>);{"\n"}
+                {"        "}System.out.println(<span className="text-success">"Welcome to Codz!"</span>);{"\n"}
                 {"    }\n}"}
               </pre>
-              <div className="border-t border-white/[0.07] bg-emerald-500/[0.04] px-4 py-2 font-mono text-[11px] leading-relaxed text-emerald-300">
+              <div className="border-t border-border/[0.07] bg-success/[0.04] px-4 py-2 font-mono text-[11px] leading-relaxed text-success">
                 <div>&gt; Hello, World!</div>
                 <div>&gt; Welcome to Codz!</div>
               </div>
             </div>
           </div>
 
-          <div className="relative z-10 grid grid-cols-3 gap-3 pt-6 border-t border-white/[0.07]">
+          <div className="relative z-10 grid grid-cols-3 gap-3 pt-6 border-t border-border/[0.07]">
             {[
-              { icon: <FolderTree className="h-4 w-4 text-indigo-400" />, label: "Nested Folders" },
-              { icon: <Terminal className="h-4 w-4 text-cyan-400" />, label: "Live Stdin" },
-              { icon: <ShieldCheck className="h-4 w-4 text-emerald-400" />, label: "bwrap Sandbox" },
+              { icon: <FolderTree className="h-4 w-4 text-primary" />, label: "Nested Folders" },
+              { icon: <Terminal className="h-4 w-4 text-info" />, label: "Live Stdin" },
+              { icon: <ShieldCheck className="h-4 w-4 text-success" />, label: "bwrap Sandbox" },
             ].map((item) => (
-              <div key={item.label} className="flex items-center gap-2 text-xs text-slate-300">
+              <div key={item.label} className="flex items-center gap-2 text-xs text-foreground">
                 {item.icon}
                 <span>{item.label}</span>
               </div>
@@ -229,13 +230,13 @@ export const AuthModal: React.FC<AuthModalProps> = ({
           </div>
 
           <div className="mb-5">
-            <h2 className="text-2xl font-bold text-white tracking-tight">
+            <h2 className="text-2xl font-bold tracking-tight text-foreground">
               {mode === "register" && "Create your Codz account"}
               {mode === "login" && "Welcome back"}
               {mode === "forgot" && "Reset your password"}
               {mode === "reset" && "Choose a new password"}
             </h2>
-            <p className="mt-1 text-xs text-slate-400">
+            <p className="mt-1 text-xs text-muted-foreground">
               {mode === "register"
                 ? "Register with Gmail/email and a Codz-specific password (never enter your Gmail password)."
                 : mode === "login"
@@ -248,7 +249,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
 
           {(mode === "register" || mode === "login") && (
             <>
-              <div className="grid grid-cols-2 gap-1 rounded-xl bg-white/[0.04] p-1 border border-white/[0.08] mb-4 text-xs font-medium">
+              <div className="grid grid-cols-2 gap-1 rounded-xl bg-card/[0.04] p-1 border border-border/[0.08] mb-4 text-xs font-medium">
                 <button
                   type="button"
                   onClick={() => {
@@ -258,8 +259,8 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                   }}
                   className={`rounded-lg py-2 transition ${
                     mode === "login"
-                      ? "bg-gradient-to-r from-indigo-600 to-violet-600 text-white shadow"
-                      : "text-slate-400 hover:text-white"
+                      ? "bg-gradient-to-r from-primary to-primary text-primary-foreground shadow"
+                      : "text-muted-foreground hover:text-foreground"
                   }`}
                 >
                   Sign In
@@ -273,8 +274,8 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                   }}
                   className={`rounded-lg py-2 transition ${
                     mode === "register"
-                      ? "bg-gradient-to-r from-indigo-600 to-violet-600 text-white shadow"
-                      : "text-slate-400 hover:text-white"
+                      ? "bg-gradient-to-r from-primary to-primary text-primary-foreground shadow"
+                      : "text-muted-foreground hover:text-foreground"
                   }`}
                 >
                   Create Account
@@ -284,7 +285,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
               <button
                 type="button"
                 onClick={handleGoogleClick}
-                className="w-full flex items-center justify-center gap-2.5 rounded-xl border border-white/10 bg-white/[0.04] hover:bg-white/[0.08] px-4 py-2.5 text-xs font-semibold text-slate-100 transition mb-4"
+                className="w-full flex items-center justify-center gap-2.5 rounded-xl border border-border/10 bg-card/[0.04] hover:bg-card/[0.08] px-4 py-2.5 text-xs font-semibold text-foreground transition mb-4"
               >
                 <svg className="h-4 w-4" viewBox="0 0 24 24">
                   <path fill="#EA4335" d="M12 5c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 1.09 14.97 0 12 0 7.31 0 3.25 2.69 1.27 6.61l3.67 2.84C5.8 6.86 8.64 5 12 5z" />
@@ -296,28 +297,28 @@ export const AuthModal: React.FC<AuthModalProps> = ({
               </button>
 
               <div className="relative flex items-center gap-3 mb-4">
-                <div className="border-t border-white/[0.08] flex-1" />
-                <span className="text-[10px] uppercase tracking-widest text-slate-500 whitespace-nowrap shrink-0">
+                <div className="border-t border-border/[0.08] flex-1" />
+                <span className="text-[10px] uppercase tracking-widest text-muted-foreground whitespace-nowrap shrink-0">
                   or with email
                 </span>
-                <div className="border-t border-white/[0.08] flex-1" />
+                <div className="border-t border-border/[0.08] flex-1" />
               </div>
             </>
           )}
 
           {mode === "forgot" && !providers.smtp_configured && !error && (
-            <div className="mb-4 rounded-xl border border-amber-500/35 bg-amber-500/10 px-3.5 py-2.5 text-xs text-amber-200">
+            <div className="mb-4 rounded-xl border border-warning/35 bg-warning/10 px-3.5 py-2.5 text-xs text-warning">
               Email delivery (SMTP) is not configured on this server yet. Contact the administrator to configure Amazon SES or SMTP settings.
             </div>
           )}
 
           {error && (
-            <div className="mb-4 rounded-xl border border-rose-500/35 bg-rose-500/10 px-3.5 py-2.5 text-xs text-rose-300">
+            <div className="mb-4 rounded-xl border border-destructive/35 bg-destructive/10 px-3.5 py-2.5 text-xs text-destructive">
               {error}
             </div>
           )}
           {infoMsg && (
-            <div className="mb-4 flex items-start gap-2 rounded-xl border border-emerald-500/35 bg-emerald-500/10 px-3.5 py-2.5 text-xs text-emerald-300">
+            <div className="mb-4 flex items-start gap-2 rounded-xl border border-success/35 bg-success/10 px-3.5 py-2.5 text-xs text-success">
               <CheckCircle2 className="h-4 w-4 shrink-0 mt-0.5" />
               <span>{infoMsg}</span>
             </div>
@@ -327,24 +328,24 @@ export const AuthModal: React.FC<AuthModalProps> = ({
             {mode === "register" && (
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div className="relative">
-                  <UserIcon className="absolute left-3.5 top-3 h-4 w-4 text-slate-500" />
+                  <UserIcon className="absolute left-3.5 top-3 h-4 w-4 text-muted-foreground" />
                   <input
                     type="text"
                     required
                     placeholder="Full Name"
                     value={name}
                     onChange={(e) => setName(e.target.value)}
-                    className="w-full rounded-xl border border-white/10 bg-white/[0.03] pl-10 pr-3 py-2.5 text-xs text-white placeholder-slate-500 focus:border-indigo-500 focus:outline-none"
+                    className="w-full rounded-xl border border-border/10 bg-card/[0.03] pl-10 pr-3 py-2.5 text-xs text-foreground placeholder-muted-foreground focus:border-primary focus:outline-none"
                   />
                 </div>
                 <div className="relative">
-                  <Briefcase className="absolute left-3.5 top-3 h-4 w-4 text-slate-500" />
+                  <Briefcase className="absolute left-3.5 top-3 h-4 w-4 text-muted-foreground" />
                   <input
                     type="text"
                     placeholder="Role (e.g. Student)"
                     value={profession}
                     onChange={(e) => setProfession(e.target.value)}
-                    className="w-full rounded-xl border border-white/10 bg-white/[0.03] pl-10 pr-3 py-2.5 text-xs text-white placeholder-slate-500 focus:border-indigo-500 focus:outline-none"
+                    className="w-full rounded-xl border border-border/10 bg-card/[0.03] pl-10 pr-3 py-2.5 text-xs text-foreground placeholder-muted-foreground focus:border-primary focus:outline-none"
                   />
                 </div>
               </div>
@@ -352,28 +353,28 @@ export const AuthModal: React.FC<AuthModalProps> = ({
 
             {mode !== "reset" && (
               <div className="relative">
-                <Mail className="absolute left-3.5 top-3 h-4 w-4 text-slate-500" />
+                <Mail className="absolute left-3.5 top-3 h-4 w-4 text-muted-foreground" />
                 <input
                   type="email"
                   required
                   placeholder="Gmail / Email address"
                   value={email}
                   onChange={(e) => setEmail(e.target.value)}
-                  className="w-full rounded-xl border border-white/10 bg-white/[0.03] pl-10 pr-3.5 py-2.5 text-xs text-white placeholder-slate-500 focus:border-indigo-500 focus:outline-none"
+                  className="w-full rounded-xl border border-border/10 bg-card/[0.03] pl-10 pr-3.5 py-2.5 text-xs text-foreground placeholder-muted-foreground focus:border-primary focus:outline-none"
                 />
               </div>
             )}
 
             {mode === "reset" && (
               <div className="relative">
-                <KeyRound className="absolute left-3.5 top-3 h-4 w-4 text-slate-500" />
+                <KeyRound className="absolute left-3.5 top-3 h-4 w-4 text-muted-foreground" />
                 <input
                   type="text"
                   required
                   placeholder="Reset token"
                   value={resetToken}
                   onChange={(e) => setResetToken(e.target.value)}
-                  className="w-full rounded-xl border border-white/10 bg-white/[0.03] pl-10 pr-3.5 py-2.5 text-xs text-white placeholder-slate-500 focus:border-indigo-500 focus:outline-none"
+                  className="w-full rounded-xl border border-border/10 bg-card/[0.03] pl-10 pr-3.5 py-2.5 text-xs text-foreground placeholder-muted-foreground focus:border-primary focus:outline-none"
                 />
               </div>
             )}
@@ -381,7 +382,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
             {mode !== "forgot" && (
               <div className="space-y-2">
                 <div className="relative">
-                  <Lock className="absolute left-3.5 top-3 h-4 w-4 text-slate-500" />
+                  <Lock className="absolute left-3.5 top-3 h-4 w-4 text-muted-foreground" />
                   <input
                     type={showPassword ? "text" : "password"}
                     required
@@ -395,13 +396,13 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                     }
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}
-                    className="w-full rounded-xl border border-white/10 bg-white/[0.03] pl-10 pr-10 py-2.5 text-xs text-white placeholder-slate-500 focus:border-indigo-500 focus:outline-none"
+                    className="w-full rounded-xl border border-border/10 bg-card/[0.03] pl-10 pr-10 py-2.5 text-xs text-foreground placeholder-muted-foreground focus:border-primary focus:outline-none"
                   />
                   <button
                     type="button"
                     onClick={() => setShowPassword((v) => !v)}
                     aria-label={showPassword ? "Hide password" : "Show password"}
-                    className="absolute right-3 top-2.5 text-slate-500 hover:text-slate-200"
+                    className="absolute right-3 top-2.5 text-muted-foreground hover:text-foreground"
                   >
                     {showPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
                   </button>
@@ -414,12 +415,12 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                         <div
                           key={idx}
                           className={`h-1 rounded-full transition-all ${
-                            strength.score >= idx ? strength.color : "bg-white/10"
+                            strength.score >= idx ? strength.color : "bg-card/10"
                           }`}
                         />
                       ))}
                     </div>
-                    <div className="flex justify-between text-[10px] text-slate-400">
+                    <div className="flex justify-between text-[10px] text-muted-foreground">
                       <span>Password strength: {strength.label}</span>
                       <span>Use 12+ chars, symbols &amp; mixed case</span>
                     </div>
@@ -428,7 +429,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
 
                 {mode === "register" && (
                   <div className="relative">
-                    <Lock className="absolute left-3.5 top-3 h-4 w-4 text-slate-500" />
+                    <Lock className="absolute left-3.5 top-3 h-4 w-4 text-muted-foreground" />
                     <input
                       type={showPassword ? "text" : "password"}
                       required
@@ -436,7 +437,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                       placeholder="Confirm password"
                       value={confirmPassword}
                       onChange={(e) => setConfirmPassword(e.target.value)}
-                      className="w-full rounded-xl border border-white/10 bg-white/[0.03] pl-10 pr-3.5 py-2.5 text-xs text-white placeholder-slate-500 focus:border-indigo-500 focus:outline-none"
+                      className="w-full rounded-xl border border-border/10 bg-card/[0.03] pl-10 pr-3.5 py-2.5 text-xs text-foreground placeholder-muted-foreground focus:border-primary focus:outline-none"
                     />
                   </div>
                 )}
@@ -452,7 +453,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                     setError(null);
                     setInfoMsg(null);
                   }}
-                  className="text-indigo-400 hover:text-indigo-300 font-medium"
+                  className="text-primary hover:text-primary font-medium"
                 >
                   Forgot password?
                 </button>
@@ -460,19 +461,19 @@ export const AuthModal: React.FC<AuthModalProps> = ({
             )}
 
             {mode === "register" && (
-              <label className="flex items-start gap-2 text-[11px] text-slate-400 cursor-pointer select-none pt-1">
+              <label className="flex items-start gap-2 text-[11px] text-muted-foreground cursor-pointer select-none pt-1">
                 <input
                   type="checkbox"
                   checked={acceptedTerms}
                   onChange={(e) => setAcceptedTerms(e.target.checked)}
-                  className="mt-0.5 rounded border-white/20 bg-white/5 text-indigo-500"
+                  className="mt-0.5 rounded border-border/20 bg-card/5 text-primary"
                 />
                 <span>
                   I agree to the{" "}
                   <button
                     type="button"
                     onClick={() => setLegalDialog("terms")}
-                    className="text-indigo-400 hover:underline"
+                    className="text-primary hover:underline"
                   >
                     Terms of Service
                   </button>{" "}
@@ -480,7 +481,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                   <button
                     type="button"
                     onClick={() => setLegalDialog("privacy")}
-                    className="text-indigo-400 hover:underline"
+                    className="text-primary hover:underline"
                   >
                     Privacy Policy
                   </button>
@@ -492,7 +493,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
             <button
               type="submit"
               disabled={loading}
-              className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-indigo-600 to-violet-600 hover:from-indigo-500 hover:to-violet-500 disabled:opacity-50 py-2.5 text-xs font-semibold text-white shadow-glow transition active:scale-[0.99]"
+              className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-primary to-primary hover:from-primary hover:to-primary disabled:opacity-50 py-2.5 text-xs font-semibold text-primary-foreground shadow-glow transition active:scale-[0.99]"
             >
               {loading && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
               {loading
@@ -508,7 +509,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
           </form>
 
           {(mode === "forgot" || mode === "reset" || mode === "login") && (
-            <div className="mt-3.5 flex items-center justify-between text-[11px] text-slate-400">
+            <div className="mt-3.5 flex items-center justify-between text-[11px] text-muted-foreground">
               {mode === "login" ? (
                 <>
                   <span>
@@ -516,7 +517,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                     <button
                       type="button"
                       onClick={() => setMode("register")}
-                      className="text-indigo-400 hover:text-indigo-300 font-medium"
+                      className="text-primary hover:text-primary font-medium"
                     >
                       Create an account
                     </button>
@@ -524,7 +525,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                   <button
                     type="button"
                     onClick={() => setMode("reset")}
-                    className="hover:text-white"
+                    className="hover:text-foreground"
                   >
                     Have a reset token?
                   </button>
@@ -537,7 +538,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                     setError(null);
                     setInfoMsg(null);
                   }}
-                  className="text-indigo-400 hover:text-indigo-300 font-medium"
+                  className="text-primary hover:text-primary font-medium"
                 >
                   Back to Sign In
                 </button>
@@ -545,14 +546,14 @@ export const AuthModal: React.FC<AuthModalProps> = ({
             </div>
           )}
 
-          <div className="mt-5 pt-4 border-t border-white/[0.08] flex items-center justify-between gap-2">
-            <span className="text-[11px] text-slate-500">
+          <div className="mt-5 pt-4 border-t border-border/[0.08] flex items-center justify-between gap-2">
+            <span className="text-[11px] text-muted-foreground">
               Guest mode edits locally in browser only.
             </span>
             <button
               type="button"
               onClick={onClose}
-              className="inline-flex items-center gap-1 rounded-lg border border-white/10 bg-white/[0.04] hover:bg-white/[0.08] px-3 py-1.5 text-[11px] font-medium text-slate-200 transition shrink-0"
+              className="inline-flex items-center gap-1 rounded-lg border border-border/10 bg-card/[0.04] hover:bg-card/[0.08] px-3 py-1.5 text-[11px] font-medium text-foreground transition shrink-0"
             >
               Guest Editor
               <ArrowRight className="h-3 w-3" />
@@ -563,18 +564,24 @@ export const AuthModal: React.FC<AuthModalProps> = ({
 
       {/* Inline Terms / Privacy Dialog */}
       {legalDialog && (
-        <div
-          onClick={() => setLegalDialog(null)}
-          className="fixed inset-0 z-[60] flex items-center justify-center bg-black/75 p-4"
-        >
+        <div className="fixed inset-0 z-[60] flex items-center justify-center bg-background/75 p-4">
+          <button
+            type="button"
+            tabIndex={-1}
+            aria-label="Close legal information backdrop"
+            onClick={() => setLegalDialog(null)}
+            className="absolute inset-0 cursor-default"
+          />
           <div
-            onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-md rounded-2xl border border-white/10 bg-[#0f131d] p-6 space-y-3 shadow-2xl"
+            role="dialog"
+            aria-modal="true"
+            aria-label={legalDialog === "terms" ? "Codz Terms of Service" : "Codz Privacy Policy"}
+            className="relative w-full max-w-md rounded-2xl border border-border/10 bg-card p-6 space-y-3 shadow-2xl"
           >
-            <h3 className="text-sm font-bold text-white">
+            <h3 className="text-sm font-bold text-foreground">
               {legalDialog === "terms" ? "Codz Terms of Service" : "Codz Privacy Policy"}
             </h3>
-            <p className="text-xs text-slate-400 leading-relaxed">
+            <p className="text-xs text-muted-foreground leading-relaxed">
               {legalDialog === "terms"
                 ? "Codz provides sandboxed Java 21 and Python 3 practice workspaces. Do not submit abusive workloads, crypto-miners, or network attacks. Accounts and projects are isolated per user."
                 : "Your email is used solely for authentication, verification, and password recovery. Passwords are hashed with bcrypt, and sessions use HttpOnly cookies. We never ask for your Gmail password."}
@@ -583,7 +590,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
               <button
                 type="button"
                 onClick={() => setLegalDialog(null)}
-                className="rounded-lg bg-indigo-600 px-3.5 py-1.5 text-xs font-medium text-white"
+                className="rounded-lg bg-primary px-3.5 py-1.5 text-xs font-medium text-primary-foreground"
               >
                 Close
               </button>

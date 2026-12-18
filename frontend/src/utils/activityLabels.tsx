@@ -72,12 +72,12 @@ export function formatRelativeTime(iso?: string | null): string {
 export interface FormattedActivity {
   title: string;
   description: string;
-  statusLabel?: "Success" | "Failed";
+  statusLabel?: "Success" | "Failed" | undefined;
   tone: string;
   icon: React.ReactNode;
 }
 
-function cleanHumanDetail(action: string, rawDetails: string): { title: string; description: string; statusLabel?: "Success" | "Failed" } {
+function cleanHumanDetail(action: string, rawDetails: string): { title: string; description: string; statusLabel?: "Success" | "Failed" | undefined } {
   const text = (rawDetails || "").trim();
 
   switch (action) {
@@ -111,7 +111,7 @@ function cleanHumanDetail(action: string, rawDetails: string): { title: string; 
       const m = text.match(/Created\s+(java|python)\s+project\s+'([^']+)'/i);
       return {
         title: "Project created",
-        description: m ? `You created the ${m[1].toUpperCase()} project "${m[2]}".` : "You created a new project.",
+        description: m ? `You created the ${m[1]!.toUpperCase()} project "${m[2]!}".` : "You created a new project.",
       };
     }
     case "project_modified": {
@@ -239,102 +239,102 @@ export function formatActivityItem(action: string, details: string, status?: str
       return {
         ...base,
         statusLabel,
-        icon: <Sparkles className="h-3.5 w-3.5 text-emerald-400" />,
-        tone: "bg-emerald-500/15 border-emerald-500/30",
+        icon: <Sparkles className="h-3.5 w-3.5 text-success" />,
+        tone: "bg-success/15 border-success/30",
       };
     case "login":
       return {
         ...base,
         statusLabel,
-        icon: <LogIn className="h-3.5 w-3.5 text-cyan-400" />,
-        tone: "bg-cyan-500/15 border-cyan-500/30",
+        icon: <LogIn className="h-3.5 w-3.5 text-info" />,
+        tone: "bg-info/15 border-info/30",
       };
     case "login_failed":
       return {
         ...base,
         statusLabel: "Failed",
-        icon: <XCircle className="h-3.5 w-3.5 text-rose-400" />,
-        tone: "bg-rose-500/15 border-rose-500/30",
+        icon: <XCircle className="h-3.5 w-3.5 text-destructive" />,
+        tone: "bg-destructive/15 border-destructive/30",
       };
     case "logout":
     case "session_revoked":
       return {
         ...base,
         statusLabel,
-        icon: <LogOut className="h-3.5 w-3.5 text-slate-300" />,
-        tone: "bg-slate-500/15 border-slate-500/30",
+        icon: <LogOut className="h-3.5 w-3.5 text-foreground" />,
+        tone: "bg-secondary/15 border-border/30",
       };
     case "project_created":
     case "guest_imported":
       return {
         ...base,
-        icon: <FolderKanban className="h-3.5 w-3.5 text-indigo-400" />,
-        tone: "bg-indigo-500/15 border-indigo-500/30",
+        icon: <FolderKanban className="h-3.5 w-3.5 text-primary" />,
+        tone: "bg-primary/15 border-primary/30",
       };
     case "project_modified":
     case "profile_updated":
     case "node_renamed":
       return {
         ...base,
-        icon: <Pencil className="h-3.5 w-3.5 text-violet-400" />,
-        tone: "bg-violet-500/15 border-violet-500/30",
+        icon: <Pencil className="h-3.5 w-3.5 text-primary" />,
+        tone: "bg-primary/15 border-primary/30",
       };
     case "project_deleted":
     case "node_deleted":
       return {
         ...base,
-        icon: <Trash2 className="h-3.5 w-3.5 text-rose-400" />,
-        tone: "bg-rose-500/15 border-rose-500/30",
+        icon: <Trash2 className="h-3.5 w-3.5 text-destructive" />,
+        tone: "bg-destructive/15 border-destructive/30",
       };
     case "file_created":
     case "file_saved":
       return {
         ...base,
-        icon: <FileCode2 className="h-3.5 w-3.5 text-emerald-400" />,
-        tone: "bg-emerald-500/15 border-emerald-500/30",
+        icon: <FileCode2 className="h-3.5 w-3.5 text-success" />,
+        tone: "bg-success/15 border-success/30",
       };
     case "folder_created":
       return {
         ...base,
-        icon: <FolderPlus className="h-3.5 w-3.5 text-amber-400" />,
-        tone: "bg-amber-500/15 border-amber-500/30",
+        icon: <FolderPlus className="h-3.5 w-3.5 text-warning" />,
+        tone: "bg-warning/15 border-warning/30",
       };
     case "bulk_upload":
       return {
         ...base,
-        icon: <UploadCloud className="h-3.5 w-3.5 text-cyan-400" />,
-        tone: "bg-cyan-500/15 border-cyan-500/30",
+        icon: <UploadCloud className="h-3.5 w-3.5 text-info" />,
+        tone: "bg-info/15 border-info/30",
       };
     case "code_executed":
       return {
         ...base,
         statusLabel,
-        icon: <Play className="h-3.5 w-3.5 text-emerald-400" />,
+        icon: <Play className="h-3.5 w-3.5 text-success" />,
         tone:
           statusLabel === "Failed"
-            ? "bg-amber-500/15 border-amber-500/30"
-            : "bg-emerald-500/15 border-emerald-500/30",
+            ? "bg-warning/15 border-warning/30"
+            : "bg-success/15 border-success/30",
       };
     case "password_changed":
     case "password_reset":
       return {
         ...base,
         statusLabel,
-        icon: <KeyRound className="h-3.5 w-3.5 text-violet-400" />,
-        tone: "bg-violet-500/15 border-violet-500/30",
+        icon: <KeyRound className="h-3.5 w-3.5 text-primary" />,
+        tone: "bg-primary/15 border-primary/30",
       };
     case "admin_user_updated":
     case "admin_bootstrapped":
       return {
         ...base,
-        icon: <Shield className="h-3.5 w-3.5 text-amber-400" />,
-        tone: "bg-amber-500/15 border-amber-500/30",
+        icon: <Shield className="h-3.5 w-3.5 text-warning" />,
+        tone: "bg-warning/15 border-warning/30",
       };
     default:
       return {
         ...base,
-        icon: <CheckCircle2 className="h-3.5 w-3.5 text-slate-300" />,
-        tone: "bg-white/[0.06] border-white/10",
+        icon: <CheckCircle2 className="h-3.5 w-3.5 text-foreground" />,
+        tone: "bg-card/[0.06] border-border/10",
       };
   }
 }
