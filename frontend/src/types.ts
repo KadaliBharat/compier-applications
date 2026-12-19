@@ -171,12 +171,23 @@ export interface NoteDocument extends NoteSummary {
   migration_warnings?: string[];
 }
 
+export interface ProjectFolder {
+  id: string;
+  user_id?: string;
+  name: string;
+  parent_id: string | null;
+  created_at?: string;
+  updated_at?: string;
+}
+
 export interface Project {
   id: string;
   name: string;
   language: Language;
   entry_file: string;
   notes: string;
+  folder_id?: string | null;
+  deleted_at?: string | null;
   created_at?: string;
   updated_at?: string;
   nodes?: FileNode[];

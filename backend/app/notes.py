@@ -50,7 +50,7 @@ def _max_docx_bytes() -> int:
 def _get_owned_project(db: Session, user: User, project_id: str) -> Project:
     project = (
         db.query(Project)
-        .filter(Project.id == project_id, Project.user_id == user.id)
+        .filter(Project.id == project_id, Project.user_id == user.id, Project.deleted_at.is_(None))
         .first()
     )
     if not project:

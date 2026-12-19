@@ -7,7 +7,7 @@ import { BrandLogo } from "./ui/BrandLogo";
 import { Avatar, Badge, Button } from "./ui/Primitives";
 import type { Language, Project, User } from "../types";
 
-type ViewMode = "ide" | "dashboard" | "admin";
+type ViewMode = "ide" | "projects" | "dashboard" | "admin";
 type SaveState = "saved" | "saving" | "unsaved" | "error";
 const adminMenuItems: Array<{ label: string; tab: AdminTab; icon: ReactNode }> = [
   { label: "Admin Dashboard", tab: "overview", icon: <Shield className="h-3.5 w-3.5 text-warning" /> },
@@ -50,18 +50,22 @@ interface WorkspaceHeaderProps {
   handleManualSave: () => Promise<void>; handleFlushNotes: () => Promise<void>;
   onSwitchToCodeMode: () => void; onSwitchToNotesMode: () => void;
   handleSaveGuestToCloud: () => Promise<void>;
+  onOpenMyProjects: () => void;
   openDashboardTab: (tab: DashboardTab) => Promise<void>; handleLogout: () => Promise<void>;
 }
 
 export function WorkspaceHeader(props: WorkspaceHeaderProps) {
-  const { isDark, user, activeProject, projects, filteredDropdownProjects, guestListForPopup,
-    projectFilter, projectMenuOpen, profileMenuOpen, projectMenuRef, profileMenuRef, runState,
-    runTarget, saveState, lastSavedStr, workspaceMode, noteSaveState, mobilePane, setSidebarCollapsed, setProjectMenuOpen,
-    setProjectFilter, setNewProjModal, setFontSize, setIsDark, setProfileMenuOpen, setAdminTab,
+  const { isDark, user, activeProject, projects,
+    projectMenuOpen, profileMenuOpen, projectMenuRef, profileMenuRef, runState,
+    saveState, lastSavedStr, workspaceMode, noteSaveState, mobilePane, setSidebarCollapsed, setProjectMenuOpen,
+    setFontSize, setIsDark, setProfileMenuOpen, setAdminTab,
     setViewMode, setAuthInitialMode, setAuthModalOpen, setMobilePane, selectProject,
-    handleDeleteProject, handleImportSingleGuest, handleLanguageSwitch, handleRun, handleStop,
+    handleLanguageSwitch, handleRun, handleStop,
     flushPendingSaves, handleManualSave, handleFlushNotes, onSwitchToCodeMode, onSwitchToNotesMode,
-    handleSaveGuestToCloud, openDashboardTab, handleLogout } = props;
+    handleSaveGuestToCloud, onOpenMyProjects, openDashboardTab, handleLogout } = props;
+  const recentProjects = [...projects]
+    .sort((a, b) => new Date(b.updated_at || 0).getTime() - new Date(a.updated_at || 0).getTime())
+    .slice(0, 5);
   const isNotesMode = workspaceMode === "notes";
   const activeSaveState = isNotesMode ? noteSaveState : saveState;
   const visibleMobilePanes = isNotesMode
@@ -103,8 +107,8 @@ export function WorkspaceHeader(props: WorkspaceHeaderProps) {
             <BrandLogo size="sm" showWordmark={false} isDark={isDark} />
           </div>
 
-          {/* Workspace Picker */}
-          <div ref={projectMenuRef} className="relative min-w-0 max-w-[145px] xl:max-w-[190px] shrink">
+          {/* Compact Workspace Switcher */}
+          <div ref={projectMenuRef} className="relative min-w-0 max-w-[180px] xl:max-w-[220px] shrink">
             <button
               type="button"
               onClick={() => setProjectMenuOpen((v) => !v)}
@@ -114,154 +118,72 @@ export function WorkspaceHeader(props: WorkspaceHeaderProps) {
                   : "border-border bg-muted hover:bg-muted text-foreground"
               }`}
             >
-              <FolderKanban className="h-3.5 w-3.5 text-primary shrink-0" />
+              {activeProject && (
+                <span
+                  className={`text-[9px] font-bold px-1.5 py-0.5 rounded shrink-0 ${
+                    activeProject.language === "java"
+                      ? "bg-warning/15 text-warning"
+                      : "bg-info/15 text-info"
+                  }`}
+                >
+                  {activeProject.language === "java" ? "JAVA" : "PY"}
+                </span>
+              )}
               <span className="truncate">{activeProject?.name || "Workspace"}</span>
-              <ChevronDown className="h-3 w-3 text-muted-foreground shrink-0" />
+              <ChevronDown className="h-3 w-3 text-muted-foreground shrink-0 ml-auto" />
             </button>
 
             {projectMenuOpen && (
-                <div
-                  className={`absolute left-0 mt-2 w-80 rounded-2xl border shadow-2xl z-40 p-2.5 animate-scale-in ${
-                    isDark ? "bg-popover border-border/10" : "bg-card border-border"
-                  }`}
-                >
-                  <input
-                    autoFocus
-                    type="text"
-                    placeholder="Search projects..." aria-label="Search projects"
-                    value={projectFilter}
-                    onChange={(e) => setProjectFilter(e.target.value)}
-                    className={`w-full mb-2 rounded-xl border px-3 py-1.5 text-xs focus:border-primary focus:outline-none ${
-                      isDark ? "bg-editor border-border/10 text-foreground" : "bg-muted border-border text-foreground"
-                    }`}
-                  />
-
-                  <div className="max-h-72 overflow-y-auto space-y-2.5 pr-0.5">
-                    {user && (
-                      <div>
-                        <div className="px-2 pb-1 flex items-center justify-between">
-                          <span className="text-[10px] font-bold uppercase tracking-wider text-success">
-                            Cloud Projects
-                          </span>
-                          <span className="text-[10px] text-muted-foreground">{filteredDropdownProjects.length}</span>
-                        </div>
-                        <div className="space-y-0.5">
-                          {filteredDropdownProjects.map((p) => (
-                            <div
-                              key={p.id}
-                              onClick={() => { void selectProject(p.id); }}
-                              role="button" tabIndex={0}
-                              onKeyDown={(event) => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); void selectProject(p.id); } }}
-                              className={`group flex items-center justify-between rounded-xl px-2.5 py-2 text-xs cursor-pointer transition ${
-                                p.id === activeProject?.id
-                                  ? "bg-primary/20 text-primary font-medium"
-                                  : isDark
-                                  ? "hover:bg-card/[0.06] text-foreground"
-                                  : "hover:bg-muted text-foreground"
-                              }`}
-                            >
-                              <div className="flex items-center gap-2 min-w-0">
-                                <span
-                                  className={`text-[9px] font-bold px-1.5 py-0.5 rounded-md ${
-                                    p.language === "java"
-                                      ? "bg-warning/15 text-warning"
-                                      : "bg-info/15 text-info"
-                                  }`}
-                                >
-                                  {p.language === "java" ? "JAVA" : "PY"}
-                                </span>
-                                <span className="truncate">{p.name}</span>
-                              </div>
-                              {projects.length > 1 && (
-                                <button
-                                  type="button"
-                                  onClick={(e) => {
-                                    e.stopPropagation();
-                                    void handleDeleteProject(p.id);
-                                  }}
-                                  aria-label="Delete workspace" className="opacity-0 group-hover:opacity-100 focus:opacity-100 p-1 text-muted-foreground hover:text-destructive"
-                                >
-                                  <Trash2 className="h-3 w-3" />
-                                </button>
-                              )}
-                            </div>
-                          ))}
-                        </div>
-                      </div>
-                    )}
-
-                    <div>
-                      <div className="px-2 pb-1 flex items-center justify-between">
-                        <span className="text-[10px] font-bold uppercase tracking-wider text-warning">
-                          Guest Workspaces (Local)
-                        </span>
-                        <span className="text-[10px] text-muted-foreground">{guestListForPopup.length}</span>
-                      </div>
-                      <div className="space-y-0.5">
-                        {guestListForPopup.map((gp) => (
-                          <div
-                            key={gp.id}
-                            onClick={() => { if (!user) void selectProject(gp.id); else void handleImportSingleGuest(gp); }}
-                            role="button" tabIndex={0}
-                            onKeyDown={(event) => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); if (!user) void selectProject(gp.id); else void handleImportSingleGuest(gp); } }}
-                            className={`group flex items-center justify-between rounded-xl px-2.5 py-2 text-xs cursor-pointer transition ${
-                              !user && gp.id === activeProject?.id
-                                ? "bg-primary/20 text-primary font-medium"
-                                : isDark
-                                ? "hover:bg-card/[0.06] text-foreground"
-                                : "hover:bg-muted text-foreground"
-                            }`}
-                          >
-                            <div className="flex items-center gap-2 min-w-0">
-                              <span
-                                className={`text-[9px] font-bold px-1.5 py-0.5 rounded-md ${
-                                  gp.language === "java"
-                                    ? "bg-warning/15 text-warning"
-                                    : "bg-info/15 text-info"
-                                }`}
-                              >
-                                {gp.language === "java" ? "JAVA" : "PY"}
-                              </span>
-                              <span className="truncate">{gp.name}</span>
-                            </div>
-                            {user ? (
-                              <span className="text-[10px] font-semibold text-primary group-hover:text-primary shrink-0">
-                                Import →
-                              </span>
-                            ) : (
-                              projects.length > 1 && (
-                                <button
-                                  type="button"
-                                  onClick={(e) => {
-                                    e.stopPropagation();
-                                    void handleDeleteProject(gp.id);
-                                  }}
-                                  aria-label="Delete workspace" className="opacity-0 group-hover:opacity-100 focus:opacity-100 p-1 text-muted-foreground hover:text-destructive"
-                                >
-                                  <Trash2 className="h-3 w-3" />
-                                </button>
-                              )
-                            )}
-                          </div>
-                        ))}
-                      </div>
-                    </div>
-                  </div>
-
-                  <div className="mt-2 pt-2 border-t border-border/[0.08]">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setProjectMenuOpen(false);
-                        setNewProjModal(true);
-                      }}
-                      className="w-full flex items-center gap-1.5 rounded-xl px-2.5 py-2 text-xs font-semibold text-primary hover:bg-primary/15 transition"
-                    >
-                      <Plus className="h-3.5 w-3.5" />
-                      New Project Workspace
-                    </button>
-                  </div>
+              <div
+                className={`absolute left-0 mt-2 w-64 rounded-2xl border shadow-2xl z-40 p-2 animate-scale-in ${
+                  isDark ? "bg-popover border-border/10" : "bg-card border-border"
+                }`}
+              >
+                <div className="px-2 pb-1 text-[10px] font-bold uppercase tracking-wider text-muted-foreground">
+                  Recent Projects
                 </div>
+                <div className="space-y-0.5">
+                  {recentProjects.map((p) => (
+                    <button
+                      key={p.id}
+                      type="button"
+                      onClick={() => { void selectProject(p.id); }}
+                      className={`w-full flex items-center gap-2 rounded-xl px-2.5 py-2 text-left text-xs transition ${
+                        p.id === activeProject?.id
+                          ? "bg-primary/20 text-primary font-medium"
+                          : isDark
+                          ? "hover:bg-card/[0.06] text-foreground"
+                          : "hover:bg-muted text-foreground"
+                      }`}
+                    >
+                      <span
+                        className={`text-[9px] font-bold px-1.5 py-0.5 rounded-md shrink-0 ${
+                          p.language === "java"
+                            ? "bg-warning/15 text-warning"
+                            : "bg-info/15 text-info"
+                        }`}
+                      >
+                        {p.language === "java" ? "JAVA" : "PY"}
+                      </span>
+                      <span className="truncate">{p.name}</span>
+                    </button>
+                  ))}
+                </div>
+
+                <div className="mt-2 pt-2 border-t border-border/[0.08]">
+                  <button
+                    type="button"
+                    onClick={onOpenMyProjects}
+                    className="w-full flex items-center justify-between rounded-xl px-2.5 py-2 text-xs font-semibold text-primary hover:bg-primary/15 transition"
+                  >
+                    <span className="inline-flex items-center gap-1.5">
+                      <FolderKanban className="h-3.5 w-3.5" />
+                      View All Projects
+                    </span>
+                    <span className="text-[11px]">→</span>
+                  </button>
+                </div>
+              </div>
             )}
           </div>
 
@@ -557,7 +479,13 @@ export function WorkspaceHeader(props: WorkspaceHeaderProps) {
                       <button
                         key={item.label}
                         type="button"
-                        onClick={() => { void openDashboardTab(item.tab); }}
+                        onClick={() => {
+                          if (item.tab === "projects") {
+                            onOpenMyProjects();
+                          } else {
+                            void openDashboardTab(item.tab);
+                          }
+                        }}
                         className="w-full flex items-center gap-2.5 rounded-xl px-2.5 py-2 hover:bg-primary/15 transition"
                       >
                         {item.icon}

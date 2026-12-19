@@ -54,6 +54,10 @@ def run_safe_migrations(target_engine: Engine) -> None:
             "password_changed_at": "DATETIME",
             "updated_at": "DATETIME",
         },
+        "projects": {
+            "folder_id": "VARCHAR(36)",
+            "deleted_at": "DATETIME",
+        },
         "file_nodes": {
             "object_key": "VARCHAR(512)",
             "content_sha256": "VARCHAR(64)",
@@ -167,3 +171,22 @@ def run_safe_migrations(target_engine: Engine) -> None:
         conn.execute(text("CREATE INDEX IF NOT EXISTS ix_notes_project_id ON notes (project_id)"))
         conn.execute(text("CREATE INDEX IF NOT EXISTS ix_notes_object_key ON notes (object_key)"))
         conn.execute(text("CREATE INDEX IF NOT EXISTS ix_notes_updated_at ON notes (updated_at)"))
+        conn.execute(
+            text(
+                "CREATE TABLE IF NOT EXISTS project_folders ("
+                "id VARCHAR(36) PRIMARY KEY, "
+                "user_id VARCHAR(36) NOT NULL REFERENCES users(id) ON DELETE CASCADE, "
+                "name VARCHAR(120) NOT NULL, "
+                "parent_id VARCHAR(36) REFERENCES project_folders(id) ON DELETE SET NULL, "
+                "created_at DATETIME NOT NULL, "
+                "updated_at DATETIME NOT NULL)"
+            )
+        )
+        conn.execute(text("CREATE INDEX IF NOT EXISTS ix_project_folders_user_id ON project_folders (user_id)"))
+        conn.execute(text("CREATE INDEX IF NOT EXISTS ix_project_folders_parent_id ON project_folders (parent_id)"))
+        projects_exists = conn.execute(
+            text("SELECT name FROM sqlite_master WHERE type='table' AND name='projects'")
+        ).fetchone()
+        if projects_exists:
+            conn.execute(text("CREATE INDEX IF NOT EXISTS ix_projects_folder_id ON projects (folder_id)"))
+            conn.execute(text("CREATE INDEX IF NOT EXISTS ix_projects_deleted_at ON projects (deleted_at)"))

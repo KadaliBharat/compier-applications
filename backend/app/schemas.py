@@ -195,12 +195,35 @@ class FileNodeOut(BaseModel):
     model_config = {"from_attributes": True}
 
 
+class ProjectFolderCreateRequest(BaseModel):
+    name: str = Field(..., min_length=1, max_length=120)
+    parent_id: Optional[str] = None
+
+
+class ProjectFolderUpdateRequest(BaseModel):
+    name: Optional[str] = Field(default=None, min_length=1, max_length=120)
+    parent_id: Optional[str] = None
+
+
+class ProjectFolderOut(BaseModel):
+    id: str
+    user_id: str
+    name: str
+    parent_id: Optional[str] = None
+    created_at: datetime
+    updated_at: datetime
+
+    model_config = {"from_attributes": True}
+
+
 class ProjectOut(BaseModel):
     id: str
     name: str
     language: Literal["java", "python"]
     entry_file: str
     notes: str
+    folder_id: Optional[str] = None
+    deleted_at: Optional[datetime] = None
     created_at: datetime
     updated_at: datetime
 
@@ -214,6 +237,7 @@ class ProjectWithFilesOut(ProjectOut):
 class CreateProjectRequest(BaseModel):
     name: str = Field(..., min_length=1, max_length=120)
     language: Literal["java", "python"] = "python"
+    folder_id: Optional[str] = None
 
 
 class UpdateProjectRequest(BaseModel):
@@ -221,6 +245,7 @@ class UpdateProjectRequest(BaseModel):
     language: Optional[Literal["java", "python"]] = None
     entry_file: Optional[str] = Field(default=None, min_length=1, max_length=512)
     notes: Optional[str] = None
+    folder_id: Optional[str] = None
 
 
 class CreateNodeRequest(BaseModel):

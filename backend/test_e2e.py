@@ -1829,6 +1829,69 @@ def run_all_tests():
         assert storage.exists(keep_obj_key)
         print("[PASS] Single-file deletion (Program01.java), LIKE wildcard escaping, entry_file fallback, project-ID guard & CSRF")
 
+        # 9e. My Projects management: ProjectFolders, move, duplicate, export-all, Bin soft-delete, restore, permanent delete & ownership
+        r_pf = client_a.post(
+            "/api/projects/folders",
+            headers=csrf_headers(client_a),
+            json={"name": "Java"},
+        )
+        assert r_pf.status_code == 201, r_pf.text
+        java_folder_id = r_pf.json()["id"]
+        assert client_b.patch(
+            f"/api/projects/folders/{java_folder_id}",
+            headers=csrf_headers(client_b),
+            json={"name": "Hijack"},
+        ).status_code == 404
+
+        # Move java_proj into "Java" folder
+        r_move = client_a.patch(
+            f"/api/projects/{java_proj['id']}",
+            headers=csrf_headers(client_a),
+            json={"folder_id": java_folder_id},
+        )
+        assert r_move.status_code == 200 and r_move.json()["folder_id"] == java_folder_id
+
+        # Duplicate project copies files and notes into separate storage objects
+        r_dup_proj = client_a.post(
+            f"/api/projects/{java_proj['id']}/duplicate",
+            headers=csrf_headers(client_a),
+        )
+        assert r_dup_proj.status_code == 201, r_dup_proj.text
+        dup_proj_id = r_dup_proj.json()["id"]
+        assert dup_proj_id != java_proj["id"] and r_dup_proj.json()["folder_id"] == java_folder_id
+        dup_full = client_a.get(f"/api/projects/{dup_proj_id}").json()
+        assert len(dup_full["nodes"]) >= 3
+
+        # Export-all ZIP includes folder hierarchy
+        r_exp_all = client_a.get("/api/projects/export-all")
+        assert r_exp_all.status_code == 200
+        with zipfile.ZipFile(_io.BytesIO(r_exp_all.content)) as zf:
+            names = zf.namelist()
+            assert any(n.startswith("Java/") for n in names), f"Missing Java/ folder in export-all: {names[:10]}"
+
+        # Soft-delete duplicated project -> moves to Bin, removed from active list, files preserved
+        assert client_a.delete(f"/api/projects/{dup_proj_id}", headers=csrf_headers(client_a)).status_code == 204
+        assert all(p["id"] != dup_proj_id for p in client_a.get("/api/projects").json())
+        assert any(p["id"] == dup_proj_id for p in client_a.get("/api/projects/bin").json())
+        # Ownership check on Bin / Restore
+        assert client_b.post(f"/api/projects/{dup_proj_id}/restore", headers=csrf_headers(client_b)).status_code == 404
+
+        # Restore duplicated project -> returns to active list with files intact
+        r_rest = client_a.post(f"/api/projects/{dup_proj_id}/restore", headers=csrf_headers(client_a))
+        assert r_rest.status_code == 200 and r_rest.json()["deleted_at"] is None
+        assert len(client_a.get(f"/api/projects/{dup_proj_id}").json()["nodes"]) >= 3
+
+        # Delete folder unfiles projects back to root (does NOT delete projects!)
+        assert client_a.delete(f"/api/projects/folders/{java_folder_id}", headers=csrf_headers(client_a)).status_code == 204
+        assert client_a.get(f"/api/projects/{java_proj['id']}").json()["folder_id"] is None
+
+        # Permanent delete removes duplicated project & purges S3 prefix
+        dup_prefix = build_project_prefix(alice_id, dup_proj_id)
+        assert client_a.delete(f"/api/projects/{dup_proj_id}?permanent=true", headers=csrf_headers(client_a)).status_code == 204
+        assert all(p["id"] != dup_proj_id for p in client_a.get("/api/projects/bin").json())
+        assert storage.list_prefix(dup_prefix) == []
+        print("[PASS] My Projects (folders, move, duplicate, export-all, Bin soft-delete, restore, permanent delete, ownership)")
+
         # 10. Account deletion & user prefix purge
         with SessionLocal() as db:
             bob_id = db.query(User).filter(User.email == "bob@gmail.com").first().id

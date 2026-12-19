@@ -14,6 +14,7 @@ import {
   NoteDocument,
   NoteSummary,
   Project,
+  ProjectFolder,
   User,
   UserRole,
 } from "./types";
@@ -247,7 +248,26 @@ export const api = {
   // Projects & Files
   listProjects: () => request<Project[]>("/api/projects"),
 
-  createProject: (payload: { name: string; language: Language }) =>
+  listBinProjects: () => request<Project[]>("/api/projects/bin"),
+
+  listProjectFolders: () => request<ProjectFolder[]>("/api/projects/folders"),
+
+  createProjectFolder: (payload: { name: string; parent_id?: string | null }) =>
+    request<ProjectFolder>("/api/projects/folders", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+
+  updateProjectFolder: (folderId: string, payload: { name?: string; parent_id?: string | null }) =>
+    request<ProjectFolder>(`/api/projects/folders/${folderId}`, {
+      method: "PATCH",
+      body: JSON.stringify(payload),
+    }),
+
+  deleteProjectFolder: (folderId: string) =>
+    request<void>(`/api/projects/folders/${folderId}`, { method: "DELETE" }),
+
+  createProject: (payload: { name: string; language: Language; folder_id?: string | null }) =>
     request<Project>("/api/projects", {
       method: "POST",
       body: JSON.stringify(payload),
@@ -269,15 +289,39 @@ export const api = {
 
   updateProject: (
     projectId: string,
-    payload: { name?: string; language?: Language; entry_file?: string; notes?: string }
+    payload: { name?: string; language?: Language; entry_file?: string; notes?: string; folder_id?: string | null }
   ) =>
     request<Project>(`/api/projects/${projectId}`, {
       method: "PATCH",
       body: JSON.stringify(payload),
     }),
 
-  deleteProject: (projectId: string) =>
-    request<void>(`/api/projects/${projectId}`, { method: "DELETE" }),
+  duplicateProject: (projectId: string) =>
+    request<Project>(`/api/projects/${projectId}/duplicate`, { method: "POST" }),
+
+  restoreProject: (projectId: string) =>
+    request<Project>(`/api/projects/${projectId}/restore`, { method: "POST" }),
+
+  deleteProject: (projectId: string, permanent = false) =>
+    request<void>(`/api/projects/${projectId}${permanent ? "?permanent=true" : ""}`, { method: "DELETE" }),
+
+  downloadProjectZipBlob: async (projectId: string): Promise<Blob> => {
+    const res = await fetch(apiUrl(`/api/projects/${projectId}/export`), {
+      method: "GET",
+      credentials: "include",
+    });
+    if (!res.ok) throw new ApiError("Could not download project ZIP.", res.status);
+    return res.blob();
+  },
+
+  downloadAllProjectsZipBlob: async (): Promise<Blob> => {
+    const res = await fetch(apiUrl("/api/projects/export-all"), {
+      method: "GET",
+      credentials: "include",
+    });
+    if (!res.ok) throw new ApiError("Could not download projects archive.", res.status);
+    return res.blob();
+  },
 
   createNode: (projectId: string, payload: { path: string; is_folder: boolean; content?: string }) =>
     request<FileNode[]>(`/api/projects/${projectId}/nodes`, {

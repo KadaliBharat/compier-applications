@@ -7,7 +7,7 @@ import type { AuthProviders, Language, Project, User } from "./types";
 import { LAST_PROJECT_KEY, loadGuestProjects } from "./workspaceStorage";
 
 type SaveState = "saved" | "saving" | "unsaved" | "error";
-type ViewMode = "ide" | "dashboard" | "admin";
+type ViewMode = "ide" | "projects" | "dashboard" | "admin";
 
 interface CloudWorkspaceOptions {
   user: User | null;
@@ -225,11 +225,11 @@ export function useCloudWorkspace(options: CloudWorkspaceOptions) {
     }
   }, [setActiveFilePath, setActiveProjectId, setAuthInitialMode, setAuthModalOpen, setOpenTabs, setProjects, showToast, user]);
 
-  const createProjectAction = useCallback(async (name: string, language: Language) => {
+  const createProjectAction = useCallback(async (name: string, language: Language, folderId?: string | null) => {
     await flushPendingSaves();
     if (user) {
       try {
-        const created = await api.createProject({ name, language });
+        const created = await api.createProject({ name, language, folder_id: folderId || null });
         setProjects((previous) => [created, ...previous]);
         setActiveProjectId(created.id);
         setOpenTabs([created.entry_file]);
@@ -241,8 +241,9 @@ export function useCloudWorkspace(options: CloudWorkspaceOptions) {
     } else {
       const defaults = loadGuestProjects();
       const base = defaults.find((project) => project.language === language) || defaults[0]!;
+      const nowIso = new Date().toISOString();
       const newProject: Project = {
-        ...base, id: `guest-${Date.now()}`, name,
+        ...base, id: `guest-${Date.now()}`, name, created_at: nowIso, updated_at: nowIso,
         nodes: (base.nodes || []).map((node) => ({ ...node, id: `${node.id}-${Date.now()}` })),
       };
       setProjects((previous) => [newProject, ...previous]);
@@ -251,6 +252,52 @@ export function useCloudWorkspace(options: CloudWorkspaceOptions) {
       setActiveFilePath(newProject.entry_file);
     }
   }, [flushPendingSaves, setActiveFilePath, setActiveProjectId, setOpenTabs, setProjects, showToast, user]);
+
+  const refreshCloudProjects = useCallback(async () => {
+    if (!user) return;
+    const list = await api.listProjects();
+    setProjects((prev) => {
+      const prevById = new Map(prev.map((p) => [p.id, p]));
+      return list.map((item) => {
+        const existing = prevById.get(item.id);
+        return existing?.nodes ? { ...item, nodes: existing.nodes } : item;
+      });
+    });
+  }, [setProjects, user]);
+
+  const handleDuplicateProject = useCallback(async (projectId: string) => {
+    if (user) {
+      try {
+        const clone = await api.duplicateProject(projectId);
+        setProjects((prev) => [clone, ...prev]);
+        showToast(`Duplicated as "${clone.name}"`);
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : "Duplicate failed");
+      }
+    } else {
+      const src = projects.find((p) => p.id === projectId);
+      if (!src) return;
+      const nowIso = new Date().toISOString();
+      const clone: Project = {
+        ...src,
+        id: `guest-${Date.now()}`,
+        name: `${src.name} (Copy)`,
+        created_at: nowIso,
+        updated_at: nowIso,
+        nodes: (src.nodes || []).map((n, idx) => ({ ...n, id: `${n.id}-dup-${Date.now()}-${idx}` })),
+      };
+      setProjects((prev) => [clone, ...prev]);
+      showToast(`Duplicated as "${clone.name}"`);
+    }
+  }, [projects, setProjects, showToast, user]);
+
+  const handleMoveProject = useCallback(async (projectId: string, folderId: string | null) => {
+    if (!user) return;
+    const updated = await api.updateProject(projectId, { folder_id: folderId });
+    setProjects((prev) =>
+      prev.map((p) => (p.id === updated.id ? { ...p, folder_id: updated.folder_id, updated_at: updated.updated_at } : p))
+    );
+  }, [setProjects, user]);
 
   const handleCreateProject = useCallback(async (event: FormEvent) => {
     event.preventDefault();
@@ -265,7 +312,13 @@ export function useCloudWorkspace(options: CloudWorkspaceOptions) {
       showToast("Keep at least one workspace");
       return;
     }
-    if (user) await api.deleteProject(projectId).catch(() => {});
+    const targetName = projects.find((p) => p.id === projectId)?.name || "project";
+    if (user) {
+      await api.deleteProject(projectId, false);
+      showToast(`Moved "${targetName}" to Bin.`);
+    } else {
+      showToast(`Deleted "${targetName}".`);
+    }
     const remaining = projects.filter((project) => project.id !== projectId);
     setProjects(remaining);
     if (activeProjectId === projectId) await selectProject(remaining[0]!.id);
@@ -292,6 +345,7 @@ export function useCloudWorkspace(options: CloudWorkspaceOptions) {
 
   return {
     loadAuthenticatedWorkspace, selectProject, handleLanguageSwitch, handleAuthSuccess, handleLogout,
-    handleSaveGuestToCloud, createProjectAction, handleCreateProject, handleDeleteProject, handleImportSingleGuest,
+    handleSaveGuestToCloud, createProjectAction, handleCreateProject, handleDeleteProject,
+    handleDuplicateProject, handleMoveProject, refreshCloudProjects, handleImportSingleGuest,
   };
 }

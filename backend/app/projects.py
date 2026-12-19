@@ -5,7 +5,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from pathlib import PurePosixPath
 
-from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile, status
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request, UploadFile, status
 from fastapi.responses import StreamingResponse
 from sqlalchemy.orm import Session
 
@@ -20,13 +20,16 @@ from .docx_utils import (
     is_docx_path,
     reject_unsupported_office_doc,
 )
-from .models import FileNode, Project, User, new_uuid
+from .models import FileNode, Note, Project, ProjectFolder, User, new_uuid
 from .schemas import (
     BulkCreateNodesRequest,
     CreateNodeRequest,
     CreateProjectRequest,
     FileNodeOut,
     ImportWorkspaceRequest,
+    ProjectFolderCreateRequest,
+    ProjectFolderOut,
+    ProjectFolderUpdateRequest,
     ProjectOut,
     ProjectWithFilesOut,
     UpdateNodeRequest,
@@ -37,6 +40,8 @@ from .storage import (
     StorageBackend,
     StorageError,
     StorageObjectNotFoundError,
+    build_note_docx_object_key,
+    build_note_object_key,
     build_object_key,
     build_project_prefix,
     get_storage_backend,
@@ -227,6 +232,8 @@ def _project_with_files_out(
         language=project.language,
         entry_file=project.entry_file,
         notes=project.notes,
+        folder_id=getattr(project, "folder_id", None),
+        deleted_at=getattr(project, "deleted_at", None),
         created_at=project.created_at,
         updated_at=project.updated_at,
         nodes=_serialize_nodes(storage, user_id, raw_nodes, overrides=overrides),
@@ -273,20 +280,205 @@ def ensure_parent_folders(db: Session, project_id: str, path: str) -> None:
             )
 
 
-def get_owned_project(db: Session, project_id: str, user: User) -> Project:
-    project = db.query(Project).filter(Project.id == project_id, Project.user_id == user.id).first()
+def get_owned_project(db: Session, project_id: str, user: User, *, include_deleted: bool = False) -> Project:
+    q = db.query(Project).filter(Project.id == project_id, Project.user_id == user.id)
+    if not include_deleted:
+        q = q.filter(Project.deleted_at.is_(None))
+    project = q.first()
     if not project:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Project not found")
     return project
+
+
+def _get_owned_folder(db: Session, folder_id: str, user: User) -> ProjectFolder:
+    folder = (
+        db.query(ProjectFolder)
+        .filter(ProjectFolder.id == folder_id, ProjectFolder.user_id == user.id)
+        .first()
+    )
+    if not folder:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Project folder not found")
+    return folder
+
+
+def _build_folder_path_map(folders: list[ProjectFolder]) -> dict[str, str]:
+    by_id = {f.id: f for f in folders}
+    cache: dict[str, str] = {}
+
+    def _resolve(fid: str, seen: set[str]) -> str:
+        if fid in cache:
+            return cache[fid]
+        if fid in seen or fid not in by_id:
+            return ""
+        seen.add(fid)
+        cur = by_id[fid]
+        safe_name = "".join(c if c.isalnum() or c in ("-", "_", " ") else "_" for c in cur.name).strip() or "Folder"
+        parent_path = _resolve(cur.parent_id, seen) if cur.parent_id else ""
+        full = f"{parent_path}/{safe_name}" if parent_path else safe_name
+        cache[fid] = full
+        return full
+
+    for f in folders:
+        _resolve(f.id, set())
+    return cache
 
 
 @router.get("", response_model=list[ProjectOut])
 def list_projects(current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     return (
         db.query(Project)
-        .filter(Project.user_id == current_user.id)
+        .filter(Project.user_id == current_user.id, Project.deleted_at.is_(None))
         .order_by(Project.updated_at.desc())
         .all()
+    )
+
+
+@router.get("/bin", response_model=list[ProjectOut])
+def list_bin_projects(current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """Return soft-deleted projects currently in the user's Bin."""
+    return (
+        db.query(Project)
+        .filter(Project.user_id == current_user.id, Project.deleted_at.is_not(None))
+        .order_by(Project.deleted_at.desc())
+        .all()
+    )
+
+
+@router.get("/folders", response_model=list[ProjectFolderOut])
+def list_project_folders(current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    return (
+        db.query(ProjectFolder)
+        .filter(ProjectFolder.user_id == current_user.id)
+        .order_by(ProjectFolder.name.asc())
+        .all()
+    )
+
+
+@router.post("/folders", response_model=ProjectFolderOut, status_code=status.HTTP_201_CREATED)
+def create_project_folder(
+    body: ProjectFolderCreateRequest,
+    request: Request,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    verify_csrf(request)
+    name = body.name.strip()
+    if not name:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Folder name cannot be empty")
+    parent_id = body.parent_id or None
+    if parent_id:
+        _get_owned_folder(db, parent_id, current_user)
+    folder = ProjectFolder(
+        id=new_uuid(),
+        user_id=current_user.id,
+        name=name[:120],
+        parent_id=parent_id,
+    )
+    db.add(folder)
+    log_activity(db, current_user.id, "folder_created", f"Created project folder '{folder.name}'", None)
+    db.commit()
+    db.refresh(folder)
+    return folder
+
+
+@router.patch("/folders/{folder_id}", response_model=ProjectFolderOut)
+def update_project_folder(
+    folder_id: str,
+    body: ProjectFolderUpdateRequest,
+    request: Request,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    verify_csrf(request)
+    folder = _get_owned_folder(db, folder_id, current_user)
+    if body.name is not None:
+        cleaned = body.name.strip()
+        if not cleaned:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Folder name cannot be empty")
+        folder.name = cleaned[:120]
+    if "parent_id" in body.model_fields_set:
+        new_parent = body.parent_id or None
+        if new_parent == folder.id:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Cannot move a folder into itself")
+        if new_parent:
+            # Guard against circular nesting
+            all_folders = {
+                f.id: f
+                for f in db.query(ProjectFolder).filter(ProjectFolder.user_id == current_user.id).all()
+            }
+            if new_parent not in all_folders:
+                raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Destination folder not found")
+            cursor = all_folders.get(new_parent)
+            while cursor is not None:
+                if cursor.id == folder.id:
+                    raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Cannot move a folder into its own subfolder")
+                cursor = all_folders.get(cursor.parent_id) if cursor.parent_id else None
+        folder.parent_id = new_parent
+    folder.updated_at = datetime.now(timezone.utc)
+    db.commit()
+    db.refresh(folder)
+    return folder
+
+
+@router.delete("/folders/{folder_id}", status_code=status.HTTP_204_NO_CONTENT)
+def delete_project_folder(
+    folder_id: str,
+    request: Request,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Remove an organizational project folder. Projects and subfolders inside are moved safely to its parent/root (never deleted)."""
+    verify_csrf(request)
+    folder = _get_owned_folder(db, folder_id, current_user)
+    parent_id = folder.parent_id
+    db.query(Project).filter(
+        Project.user_id == current_user.id,
+        Project.folder_id == folder.id,
+    ).update({"folder_id": parent_id}, synchronize_session=False)
+    db.query(ProjectFolder).filter(
+        ProjectFolder.user_id == current_user.id,
+        ProjectFolder.parent_id == folder.id,
+    ).update({"parent_id": parent_id}, synchronize_session=False)
+    log_activity(db, current_user.id, "folder_deleted", f"Removed project folder '{folder.name}'", None)
+    db.delete(folder)
+    db.commit()
+
+
+@router.get("/export-all")
+def export_all_projects_zip(
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Export all active cloud projects (organized by project folder) into a single ZIP archive."""
+    projects = (
+        db.query(Project)
+        .filter(Project.user_id == current_user.id, Project.deleted_at.is_(None))
+        .order_by(Project.name.asc())
+        .all()
+    )
+    folders = db.query(ProjectFolder).filter(ProjectFolder.user_id == current_user.id).all()
+    folder_paths = _build_folder_path_map(folders)
+    storage = get_storage_backend()
+
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+        for project in projects:
+            proj_dir = "".join(c if c.isalnum() or c in ("-", "_", " ") else "_" for c in project.name).strip() or project.id[:8]
+            fprefix = folder_paths.get(project.folder_id, "") if project.folder_id else ""
+            base = f"{fprefix}/{proj_dir}" if fprefix else proj_dir
+            for node in sorted(project.nodes, key=lambda n: n.path.lower()):
+                if node.is_folder:
+                    continue
+                arcname = f"{base}/{node.path}"
+                if is_docx_path(node.path):
+                    zf.writestr(arcname, _read_node_raw_bytes(storage, current_user.id, node))
+                else:
+                    zf.writestr(arcname, _read_node_content(storage, current_user.id, node))
+    buf.seek(0)
+    return StreamingResponse(
+        buf,
+        media_type="application/zip",
+        headers={"Content-Disposition": 'attachment; filename="codz_projects.zip"'},
     )
 
 
@@ -296,6 +488,9 @@ def create_project(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
+    folder_id = body.folder_id or None
+    if folder_id:
+        _get_owned_folder(db, folder_id, current_user)
     starter = JAVA_STARTER_FILES if body.language == "java" else PYTHON_STARTER_FILES
     entry = "src/Main.java" if body.language == "java" else "main.py"
     storage = get_storage_backend()
@@ -303,6 +498,7 @@ def create_project(
     project = Project(
         id=new_uuid(),
         user_id=current_user.id,
+        folder_id=folder_id,
         name=body.name.strip(),
         language=body.language,
         entry_file=entry,
@@ -468,6 +664,13 @@ def update_project(
             changes.append(f"entry={norm_entry}")
     if body.notes is not None:
         project.notes = body.notes
+    if "folder_id" in body.model_fields_set:
+        new_folder_id = body.folder_id or None
+        if new_folder_id:
+            _get_owned_folder(db, new_folder_id, current_user)
+        if new_folder_id != project.folder_id:
+            project.folder_id = new_folder_id
+            changes.append("moved folder")
     project.updated_at = datetime.now(timezone.utc)
     if changes:
         log_activity(db, current_user.id, "project_modified", f"Project '{project.name}': {', '.join(changes)}", project.id)
@@ -476,16 +679,156 @@ def update_project(
     return project
 
 
-@router.delete("/{project_id}", status_code=status.HTTP_204_NO_CONTENT)
-def delete_project(
+@router.post("/{project_id}/duplicate", response_model=ProjectOut, status_code=status.HTTP_201_CREATED)
+def duplicate_project(
     project_id: str,
+    request: Request,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    project = get_owned_project(db, project_id, current_user)
+    """Duplicate an active project, copying all source files, binary .docx files, and Notes into fresh storage objects."""
+    verify_csrf(request)
+    src = get_owned_project(db, project_id, current_user)
+    storage = get_storage_backend()
+    now = datetime.now(timezone.utc)
+    copy_name = f"{src.name} (Copy)"[:120]
+    clone = Project(
+        id=new_uuid(),
+        user_id=current_user.id,
+        folder_id=src.folder_id,
+        name=copy_name,
+        language=src.language,
+        entry_file=src.entry_file,
+        notes=src.notes or "",
+        created_at=now,
+        updated_at=now,
+    )
+    db.add(clone)
+    db.flush()
+
+    new_keys: list[str] = []
+    try:
+        for node in src.nodes:
+            new_node = FileNode(
+                id=new_uuid(),
+                project_id=clone.id,
+                path=node.path,
+                name=node.name,
+                is_folder=node.is_folder,
+                content="",
+                created_at=now,
+                updated_at=now,
+            )
+            if not node.is_folder:
+                if is_docx_path(node.path):
+                    raw_bytes = _read_node_raw_bytes(storage, current_user.id, node)
+                    new_key = build_object_key(current_user.id, clone.id, new_node.id)
+                    meta = storage.put_bytes(new_key, raw_bytes, content_type=DOCX_MIME)
+                    new_node.object_key = meta.key
+                    new_node.content_size_bytes = meta.size_bytes
+                    new_node.content_sha256 = meta.sha256
+                    new_keys.append(meta.key)
+                else:
+                    text_content = _read_node_content(storage, current_user.id, node)
+                    new_key, _, _ = _upload_file_node(storage, current_user.id, clone.id, new_node, text_content)
+                    new_keys.append(new_key)
+            db.add(new_node)
+
+        for n in src.note_docs:
+            new_note_id = new_uuid()
+            fmt = getattr(n, "format", "docx") or "docx"
+            new_note = Note(
+                id=new_note_id,
+                user_id=current_user.id,
+                project_id=clone.id,
+                title=n.title,
+                format=fmt,
+                mime_type=getattr(n, "mime_type", DOCX_MIME),
+                created_at=now,
+                updated_at=now,
+            )
+            if n.object_key:
+                try:
+                    raw_n = storage.get_bytes(n.object_key)
+                    target_key = (
+                        build_note_docx_object_key(current_user.id, clone.id, new_note_id)
+                        if fmt == "docx"
+                        else build_note_object_key(current_user.id, clone.id, new_note_id)
+                    )
+                    meta_n = storage.put_bytes(
+                        target_key,
+                        raw_n,
+                        content_type=DOCX_MIME if fmt == "docx" else "application/json; charset=utf-8",
+                    )
+                    new_note.object_key = meta_n.key
+                    new_note.content_size_bytes = meta_n.size_bytes
+                    new_note.content_sha256 = meta_n.sha256
+                    new_keys.append(meta_n.key)
+                except StorageObjectNotFoundError:
+                    pass
+            db.add(new_note)
+
+        log_activity(db, current_user.id, "project_created", f"Duplicated project '{src.name}' as '{clone.name}'", clone.id)
+        db.commit()
+        db.refresh(clone)
+    except Exception:
+        db.rollback()
+        _rollback_new_keys(storage, new_keys)
+        raise
+    return clone
+
+
+@router.post("/{project_id}/restore", response_model=ProjectOut)
+def restore_project(
+    project_id: str,
+    request: Request,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Restore a soft-deleted project from the Bin with all associated files, notes, and S3 objects intact."""
+    verify_csrf(request)
+    project = get_owned_project(db, project_id, current_user, include_deleted=True)
+    if project.deleted_at is None:
+        return project
+    if project.folder_id:
+        exists_folder = (
+            db.query(ProjectFolder.id)
+            .filter(ProjectFolder.id == project.folder_id, ProjectFolder.user_id == current_user.id)
+            .first()
+        )
+        if not exists_folder:
+            project.folder_id = None
+    project.deleted_at = None
+    project.updated_at = datetime.now(timezone.utc)
+    log_activity(db, current_user.id, "project_restored", f"Restored project '{project.name}' from Bin", project.id)
+    db.commit()
+    db.refresh(project)
+    return project
+
+
+@router.delete("/{project_id}", status_code=status.HTTP_204_NO_CONTENT)
+def delete_project(
+    project_id: str,
+    request: Request,
+    permanent: bool = Query(default=False),
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Move a project to the Bin (default) or permanently delete it and purge its S3 objects (?permanent=true)."""
+    verify_csrf(request)
+    project = get_owned_project(db, project_id, current_user, include_deleted=True)
     proj_name = project.name
+
+    if not permanent:
+        now = datetime.now(timezone.utc)
+        project.deleted_at = now
+        project.updated_at = now
+        log_activity(db, current_user.id, "project_trashed", f"Moved project '{proj_name}' to Bin", project.id)
+        db.commit()
+        return
+
     prefix = build_project_prefix(current_user.id, project.id)
-    log_activity(db, current_user.id, "project_deleted", f"Deleted project '{proj_name}'", None)
+    log_activity(db, current_user.id, "project_deleted", f"Permanently deleted project '{proj_name}'", None)
     db.delete(project)
     db.commit()
     try:

@@ -6,6 +6,7 @@ import { WorkspaceBody } from "./components/WorkspaceBody";
 import { WorkspaceDialogs } from "./components/WorkspaceDialogs";
 import { AdminDashboard, AdminTab } from "./components/AdminDashboard";
 import type { AuthMode } from "./components/AuthModal";
+import { MyProjectsPage } from "./components/MyProjectsPage";
 import { DashboardTab, ProfileDashboard } from "./components/ProfileDashboard";
 import { Badge, Button } from "./components/ui/Primitives";
 import { useCloudWorkspace } from "./useCloudWorkspace";
@@ -44,7 +45,7 @@ export default function App() {
   const [authModalOpen, setAuthModalOpen] = useState(false);
   const [authInitialMode, setAuthInitialMode] = useState<AuthMode>("login");
   const [authResetToken, setAuthResetToken] = useState("");
-  const [viewMode, setViewMode] = useState<"ide" | "dashboard" | "admin">("ide");
+  const [viewMode, setViewMode] = useState<"ide" | "projects" | "dashboard" | "admin">("ide");
   const [dashboardTab, setDashboardTab] = useState<DashboardTab>("overview");
   const [adminTab, setAdminTab] = useState<AdminTab>("overview");
   const [profileMenuOpen, setProfileMenuOpen] = useState(false);
@@ -242,7 +243,8 @@ export default function App() {
 
   const {
     selectProject, handleLanguageSwitch, handleAuthSuccess, handleLogout, handleSaveGuestToCloud,
-    createProjectAction, handleCreateProject, handleDeleteProject, handleImportSingleGuest,
+    createProjectAction, handleCreateProject, handleDeleteProject, handleDuplicateProject,
+    handleMoveProject, refreshCloudProjects, handleImportSingleGuest,
   } = useCloudWorkspace({
     user, projects, activeProject, activeProjectId, newProjName, newProjLang, pendingSavesRef,
     flushPendingSaves, showToast, setUser, setProviders, setAuthChecked, setAuthModalOpen,
@@ -454,6 +456,40 @@ export default function App() {
     );
   }
 
+  if (viewMode === "projects") {
+    return (
+      <MyProjectsPage
+        user={user}
+        projects={projects}
+        guestProjects={guestListForPopup}
+        activeProjectId={activeProjectId}
+        isDark={isDark}
+        onToggleTheme={() => setIsDark((d) => !d)}
+        onBackToIde={() => setViewMode("ide")}
+        onOpenProject={async (projId) => {
+          setViewMode("ide");
+          await selectProject(projId);
+        }}
+        onCreateProject={async (name, language, folderId) => {
+          await createProjectAction(name, language, folderId);
+          setViewMode("ide");
+        }}
+        onRenameProject={async (projId, newName) => {
+          if (user) {
+            await api.updateProject(projId, { name: newName });
+          }
+          setProjects((prev) => prev.map((p) => (p.id === projId ? { ...p, name: newName } : p)));
+        }}
+        onDuplicateProject={handleDuplicateProject}
+        onMoveProject={handleMoveProject}
+        onTrashProject={handleDeleteProject}
+        onImportGuestProject={handleImportSingleGuest}
+        onProjectsChanged={refreshCloudProjects}
+        showToast={showToast}
+      />
+    );
+  }
+
   if (viewMode === "dashboard" && user) {
     return (
       <ProfileDashboard
@@ -518,6 +554,11 @@ export default function App() {
         handleManualSave={handleManualSave} handleFlushNotes={flushPendingNoteSaves}
         onSwitchToCodeMode={handleSwitchToCodeMode} onSwitchToNotesMode={handleSwitchToNotesMode}
         handleSaveGuestToCloud={handleSaveGuestToCloud}
+        onOpenMyProjects={() => {
+          setProjectMenuOpen(false);
+          setProfileMenuOpen(false);
+          setViewMode("projects");
+        }}
         openDashboardTab={openDashboardTab} handleLogout={handleLogout}
       />
 

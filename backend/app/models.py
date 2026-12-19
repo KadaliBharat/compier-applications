@@ -40,15 +40,28 @@ class User(Base):
     tokens = relationship("AuthToken", back_populates="user", cascade="all, delete-orphan")
 
 
+class ProjectFolder(Base):
+    __tablename__ = "project_folders"
+
+    id = Column(String(36), primary_key=True, default=new_uuid)
+    user_id = Column(String(36), ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+    name = Column(String(120), nullable=False)
+    parent_id = Column(String(36), ForeignKey("project_folders.id", ondelete="SET NULL"), nullable=True, index=True)
+    created_at = Column(DateTime(timezone=True), default=utcnow, nullable=False)
+    updated_at = Column(DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False)
+
+
 class Project(Base):
     __tablename__ = "projects"
 
     id = Column(String(36), primary_key=True, default=new_uuid)
     user_id = Column(String(36), ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+    folder_id = Column(String(36), ForeignKey("project_folders.id", ondelete="SET NULL"), nullable=True, index=True)
     name = Column(String(120), nullable=False)
     language = Column(String(20), nullable=False, default="python")  # java | python
     entry_file = Column(String(512), nullable=False, default="main.py")
     notes = Column(Text, nullable=False, default="")
+    deleted_at = Column(DateTime(timezone=True), nullable=True, index=True)
     created_at = Column(DateTime(timezone=True), default=utcnow, nullable=False)
     updated_at = Column(DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False)
 
