@@ -129,6 +129,7 @@ export default function App() {
   );
 
   const {
+    notes,
     filteredNotes,
     activeNote,
     noteLoading,
@@ -182,6 +183,56 @@ export default function App() {
     pendingSavesRef, fileTimersRef, notesTimerRef, setProjects, setDirtyPaths,
     setSaveState, setLastSavedAt, setActiveFilePath, setOpenTabs, setMobilePane, showToast,
   });
+
+  const workspaceMode: "code" | "notes" = isNoteTabPath(activeFilePath) ? "notes" : "code";
+  const lastCodeFilePathRef = useRef<string | null>(null);
+  const lastNoteTabPathRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    if (!activeFilePath) return;
+    if (isNoteTabPath(activeFilePath)) {
+      lastNoteTabPathRef.current = activeFilePath;
+      if (mobilePane === "console") {
+        setMobilePane("editor");
+      }
+    } else {
+      lastCodeFilePathRef.current = activeFilePath;
+    }
+  }, [activeFilePath, mobilePane]);
+
+  const handleSwitchToCodeMode = useCallback(() => {
+    void flushPendingNoteSaves();
+    const files = (activeProject?.nodes || []).filter((n) => !n.is_folder);
+    const savedLast = lastCodeFilePathRef.current;
+    const target =
+      (savedLast && files.some((f) => f.path === savedLast) ? savedLast : null) ||
+      openTabs.find((t) => !isNoteTabPath(t) && files.some((f) => f.path === t)) ||
+      files.find((f) => f.path === activeProject?.entry_file)?.path ||
+      files[0]?.path ||
+      null;
+    if (target) {
+      handleSelectFile(target);
+    }
+  }, [activeProject, flushPendingNoteSaves, handleSelectFile, openTabs]);
+
+  const handleSwitchToNotesMode = useCallback(() => {
+    const savedNote = lastNoteTabPathRef.current;
+    const savedNoteId = savedNote ? savedNote.replace(/^note:/, "") : null;
+    if (savedNoteId && notes.some((n) => n.id === savedNoteId)) {
+      handleSelectNote(savedNoteId);
+      return;
+    }
+    const openNoteTab = openTabs.find((t) => isNoteTabPath(t));
+    if (openNoteTab) {
+      handleSelectNote(openNoteTab.replace(/^note:/, ""));
+      return;
+    }
+    if (notes.length > 0) {
+      handleSelectNote(notes[0]!.id);
+      return;
+    }
+    void handleCreateNote();
+  }, [notes, handleCreateNote, handleSelectNote, openTabs]);
 
   const {
     selectProject, handleLanguageSwitch, handleAuthSuccess, handleLogout, handleSaveGuestToCloud,
@@ -449,7 +500,8 @@ export default function App() {
         filteredDropdownProjects={filteredDropdownProjects} guestListForPopup={guestListForPopup}
         projectFilter={projectFilter} projectMenuOpen={projectMenuOpen} profileMenuOpen={profileMenuOpen}
         projectMenuRef={projectMenuRef} profileMenuRef={profileMenuRef} runState={runState}
-        runTarget={runTarget} saveState={saveState} lastSavedStr={lastSavedStr} mobilePane={mobilePane}
+        runTarget={runTarget} saveState={saveState} lastSavedStr={lastSavedStr}
+        workspaceMode={workspaceMode} noteSaveState={noteSaveState} mobilePane={mobilePane}
         setSidebarCollapsed={setSidebarCollapsed} setProjectMenuOpen={setProjectMenuOpen}
         setProjectFilter={setProjectFilter} setNewProjModal={setNewProjModal} setFontSize={setFontSize}
         setIsDark={setIsDark} setProfileMenuOpen={setProfileMenuOpen} setAdminTab={setAdminTab}
@@ -457,7 +509,9 @@ export default function App() {
         setMobilePane={setMobilePane} selectProject={selectProject} handleDeleteProject={handleDeleteProject}
         handleImportSingleGuest={handleImportSingleGuest} handleLanguageSwitch={handleLanguageSwitch}
         handleRun={handleRun} handleStop={handleStop} flushPendingSaves={flushPendingSaves}
-        handleManualSave={handleManualSave} handleSaveGuestToCloud={handleSaveGuestToCloud}
+        handleManualSave={handleManualSave} handleFlushNotes={flushPendingNoteSaves}
+        onSwitchToCodeMode={handleSwitchToCodeMode} onSwitchToNotesMode={handleSwitchToNotesMode}
+        handleSaveGuestToCloud={handleSaveGuestToCloud}
         openDashboardTab={openDashboardTab} handleLogout={handleLogout}
       />
 
@@ -472,6 +526,7 @@ export default function App() {
         handleSelectNote={handleSelectNote} handleCreateNote={handleCreateNote} handleNoteChange={handleNoteChange}
         handleRenameNote={handleRenameNote} handleDuplicateNote={handleDuplicateNote} handleDeleteNote={handleDeleteNote}
         handleFlushNotes={flushPendingNoteSaves} handleConvertDocxToNote={handleConvertDocxToNote}
+        onSwitchToCodeMode={handleSwitchToCodeMode}
         runState={runState} consoleChunks={consoleChunks}
         exitInfo={exitInfo} stdinPreset={stdinPreset} runTarget={runTarget} fontSize={fontSize}
         setActiveFilePath={setActiveFilePath} setWordWrap={setWordWrap} setConsoleCollapsed={setConsoleCollapsed}

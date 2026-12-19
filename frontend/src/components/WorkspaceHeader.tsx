@@ -1,5 +1,5 @@
 import type { Dispatch, ReactNode, RefObject, SetStateAction } from "react";
-import { Activity, AlertCircle, BarChart3, ChevronDown, Cloud, CloudUpload, Code2, Files, FolderKanban, HardDrive, LayoutDashboard, LogIn, LogOut, Moon, PanelLeft, Play, Plus, RefreshCw, Save, Settings, Shield, Square, Sun, Terminal, Trash2, Users } from "lucide-react";
+import { Activity, AlertCircle, BarChart3, BookOpen, ChevronDown, Cloud, CloudUpload, Code2, Files, FolderKanban, HardDrive, LayoutDashboard, LogIn, LogOut, Moon, PanelLeft, Play, Plus, RefreshCw, Save, Settings, Shield, Square, Sun, Terminal, Trash2, Users } from "lucide-react";
 import type { AdminTab } from "./AdminDashboard";
 import type { AuthMode } from "./AuthModal";
 import type { DashboardTab } from "./ProfileDashboard";
@@ -36,6 +36,7 @@ interface WorkspaceHeaderProps {
   projectMenuOpen: boolean; profileMenuOpen: boolean; projectMenuRef: RefObject<HTMLDivElement>;
   profileMenuRef: RefObject<HTMLDivElement>; runState: "idle" | "compiling" | "running";
   runTarget: { language: Language; entryFile: string }; saveState: SaveState; lastSavedStr: string;
+  workspaceMode: "code" | "notes"; noteSaveState: SaveState;
   mobilePane: "files" | "editor" | "console";
   setSidebarCollapsed: Dispatch<SetStateAction<boolean>>; setProjectMenuOpen: Dispatch<SetStateAction<boolean>>;
   setProjectFilter: Dispatch<SetStateAction<string>>; setNewProjModal: Dispatch<SetStateAction<boolean>>;
@@ -46,18 +47,29 @@ interface WorkspaceHeaderProps {
   selectProject: (id: string) => Promise<void>; handleDeleteProject: (id: string) => Promise<void>;
   handleImportSingleGuest: (project: Project) => Promise<void>; handleLanguageSwitch: (language: Language) => Promise<void>;
   handleRun: () => void; handleStop: () => void; flushPendingSaves: () => Promise<void>;
-  handleManualSave: () => Promise<void>; handleSaveGuestToCloud: () => Promise<void>;
+  handleManualSave: () => Promise<void>; handleFlushNotes: () => Promise<void>;
+  onSwitchToCodeMode: () => void; onSwitchToNotesMode: () => void;
+  handleSaveGuestToCloud: () => Promise<void>;
   openDashboardTab: (tab: DashboardTab) => Promise<void>; handleLogout: () => Promise<void>;
 }
 
 export function WorkspaceHeader(props: WorkspaceHeaderProps) {
   const { isDark, user, activeProject, projects, filteredDropdownProjects, guestListForPopup,
     projectFilter, projectMenuOpen, profileMenuOpen, projectMenuRef, profileMenuRef, runState,
-    runTarget, saveState, lastSavedStr, mobilePane, setSidebarCollapsed, setProjectMenuOpen,
+    runTarget, saveState, lastSavedStr, workspaceMode, noteSaveState, mobilePane, setSidebarCollapsed, setProjectMenuOpen,
     setProjectFilter, setNewProjModal, setFontSize, setIsDark, setProfileMenuOpen, setAdminTab,
     setViewMode, setAuthInitialMode, setAuthModalOpen, setMobilePane, selectProject,
     handleDeleteProject, handleImportSingleGuest, handleLanguageSwitch, handleRun, handleStop,
-    flushPendingSaves, handleManualSave, handleSaveGuestToCloud, openDashboardTab, handleLogout } = props;
+    flushPendingSaves, handleManualSave, handleFlushNotes, onSwitchToCodeMode, onSwitchToNotesMode,
+    handleSaveGuestToCloud, openDashboardTab, handleLogout } = props;
+  const isNotesMode = workspaceMode === "notes";
+  const activeSaveState = isNotesMode ? noteSaveState : saveState;
+  const visibleMobilePanes = isNotesMode
+    ? [
+        { id: "files" as const, label: "Files", icon: <FolderKanban className="h-3.5 w-3.5" /> },
+        { id: "editor" as const, label: "Notes", icon: <BookOpen className="h-3.5 w-3.5" /> },
+      ]
+    : mobilePanes;
   return (
     <>
       {/* Compact Premium Top Navigation */}
@@ -92,11 +104,11 @@ export function WorkspaceHeader(props: WorkspaceHeaderProps) {
           </div>
 
           {/* Workspace Picker */}
-          <div ref={projectMenuRef} className="relative min-w-0">
+          <div ref={projectMenuRef} className="relative min-w-0 shrink">
             <button
               type="button"
               onClick={() => setProjectMenuOpen((v) => !v)}
-              className={`flex items-center gap-1.5 rounded-xl border px-2 sm:px-2.5 py-1.5 text-xs font-medium transition max-w-[115px] sm:max-w-[200px] ${
+              className={`flex items-center gap-1.5 rounded-xl border px-2 sm:px-2.5 py-1.5 text-xs font-medium transition max-w-[115px] sm:max-w-[145px] xl:max-w-[200px] ${
                 isDark
                   ? "border-border/10 bg-card/[0.04] hover:bg-card/[0.08] text-foreground"
                   : "border-border bg-muted hover:bg-muted text-foreground"
@@ -253,63 +265,106 @@ export function WorkspaceHeader(props: WorkspaceHeaderProps) {
             )}
           </div>
 
-          {/* Language Segmented Switcher */}
+          {/* Workspace Mode Switcher: Coding vs Notes */}
           <div
-            className={`hidden sm:flex items-center rounded-xl p-0.5 border ${
+            className={`hidden sm:flex shrink-0 items-center rounded-xl p-0.5 border ${
               isDark ? "bg-card/[0.03] border-border/10" : "bg-muted border-border"
             }`}
           >
             <button
               type="button"
-              onClick={() => { void handleLanguageSwitch("python"); }}
+              onClick={onSwitchToCodeMode}
               className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-medium transition ${
-                activeProject?.language === "python"
-                  ? "bg-gradient-to-r from-info to-primary text-primary-foreground shadow-sm"
+                !isNotesMode
+                  ? "bg-primary text-primary-foreground shadow-sm"
                   : "text-muted-foreground hover:text-foreground"
               }`}
+              title="Switch to Coding workspace"
             >
-              <span className="h-1.5 w-1.5 rounded-full bg-info" />
-              Python
+              <Code2 className="h-3.5 w-3.5" />
+              Code
             </button>
             <button
               type="button"
-              onClick={() => { void handleLanguageSwitch("java"); }}
+              onClick={onSwitchToNotesMode}
               className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-medium transition ${
-                activeProject?.language === "java"
-                  ? "bg-gradient-to-r from-warning to-warning text-primary-foreground shadow-sm"
+                isNotesMode
+                  ? "bg-indigo-600 text-white shadow-sm"
                   : "text-muted-foreground hover:text-foreground"
               }`}
+              title="Switch to dedicated Notes workspace"
             >
-              <span className="h-1.5 w-1.5 rounded-full bg-warning" />
-              Java
+              <BookOpen className="h-3.5 w-3.5" />
+              Notes
             </button>
           </div>
+
+          {/* Language Segmented Switcher (Coding mode only) */}
+          {!isNotesMode && (
+            <div
+              className={`hidden md:flex shrink-0 items-center rounded-xl p-0.5 border ${
+                isDark ? "bg-card/[0.03] border-border/10" : "bg-muted border-border"
+              }`}
+            >
+              <button
+                type="button"
+                onClick={() => { void handleLanguageSwitch("python"); }}
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-medium transition ${
+                  activeProject?.language === "python"
+                    ? "bg-gradient-to-r from-info to-primary text-primary-foreground shadow-sm"
+                    : "text-muted-foreground hover:text-foreground"
+                }`}
+              >
+                <span className="h-1.5 w-1.5 rounded-full bg-info" />
+                Python
+              </button>
+              <button
+                type="button"
+                onClick={() => { void handleLanguageSwitch("java"); }}
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-medium transition ${
+                  activeProject?.language === "java"
+                    ? "bg-gradient-to-r from-warning to-warning text-primary-foreground shadow-sm"
+                    : "text-muted-foreground hover:text-foreground"
+                }`}
+              >
+                <span className="h-1.5 w-1.5 rounded-full bg-warning" />
+                Java
+              </button>
+            </div>
+          )}
         </div>
 
-        {/* Center: Run / Stop + Save Indicator + Storage Badge */}
+        {/* Center: Run/Stop (Coding mode) or Notes badge (Notes mode) + Save Indicator + Storage Badge */}
         <div className="flex shrink-0 items-center gap-2">
-          {runState === "idle" ? (
-            <Button
-              variant="emerald"
-              size="sm"
-              onClick={handleRun}
-              title={`Compile & Run ${runTarget.entryFile} (Ctrl+Enter)`}
-              className="px-4"
-            >
-              <Play className="h-3.5 w-3.5 fill-current" />
-              <span>Run</span>
-            </Button>
+          {!isNotesMode ? (
+            runState === "idle" ? (
+              <Button
+                variant="emerald"
+                size="sm"
+                onClick={handleRun}
+                title={`Compile & Run ${runTarget.entryFile} (Ctrl+Enter)`}
+                className="px-4"
+              >
+                <Play className="h-3.5 w-3.5 fill-current" />
+                <span>Run</span>
+              </Button>
+            ) : (
+              <Button variant="danger" size="sm" onClick={handleStop} className="px-4">
+                <Square className="h-3.5 w-3.5 fill-current" />
+                <span>Stop</span>
+              </Button>
+            )
           ) : (
-            <Button variant="danger" size="sm" onClick={handleStop} className="px-4">
-              <Square className="h-3.5 w-3.5 fill-current" />
-              <span>Stop</span>
-            </Button>
+            <span className="hidden sm:inline-flex items-center gap-1.5 rounded-xl border border-indigo-500/30 bg-indigo-500/10 px-3 py-1.5 text-xs font-semibold text-indigo-400">
+              <BookOpen className="h-3.5 w-3.5" />
+              Notes Workspace
+            </span>
           )}
 
-          {saveState === "error" ? (
+          {activeSaveState === "error" ? (
             <button
               type="button"
-              onClick={() => { void flushPendingSaves(); }}
+              onClick={() => { void (isNotesMode ? handleFlushNotes() : flushPendingSaves()); }}
               className="inline-flex items-center gap-1.5 rounded-xl border border-destructive/40 bg-destructive/10 px-2.5 py-1.5 text-xs font-medium text-destructive hover:bg-destructive/20 transition"
             >
               <AlertCircle className="h-3.5 w-3.5" />
@@ -319,8 +374,8 @@ export function WorkspaceHeader(props: WorkspaceHeaderProps) {
           ) : (
             <button
               type="button"
-              onClick={() => { void handleManualSave(); }}
-              title="Save file (Ctrl+S)"
+              onClick={() => { void (isNotesMode ? handleFlushNotes() : handleManualSave()); }}
+              title={isNotesMode ? "Save note (Ctrl+S)" : "Save file (Ctrl+S)"}
               className={`hidden md:inline-flex items-center gap-1.5 rounded-xl border px-2.5 py-1.5 text-xs transition ${
                 isDark
                   ? "border-border/10 bg-card/[0.03] hover:bg-card/[0.07] text-foreground"
@@ -329,12 +384,12 @@ export function WorkspaceHeader(props: WorkspaceHeaderProps) {
             >
               <Save className="h-3.5 w-3.5 text-primary" />
               <span>
-                {saveState === "saving"
+                {activeSaveState === "saving"
                   ? "Saving..."
-                  : saveState === "unsaved"
+                  : activeSaveState === "unsaved"
                   ? "Unsaved*"
                   : user
-                  ? lastSavedStr
+                  ? !isNotesMode && lastSavedStr
                     ? `Saved ${lastSavedStr}`
                     : "Saved"
                   : "Saved"}
@@ -355,31 +410,33 @@ export function WorkspaceHeader(props: WorkspaceHeaderProps) {
           </div>
         </div>
 
-        {/* Right: Font Controls, Theme, Auth / Profile Avatar Dropdown */}
+        {/* Right: Font Controls (Coding mode), Theme, Auth / Profile Avatar Dropdown */}
         <div className="flex shrink-0 items-center gap-1.5">
-          <div
-            className={`hidden lg:flex items-center rounded-xl border text-[11px] ${
-              isDark ? "border-border/10 bg-card/[0.03] text-muted-foreground" : "border-border bg-card text-muted-foreground"
-            }`}
-          >
-            <button
-              type="button"
-              onClick={() => setFontSize((s) => Math.max(11, s - 1))}
-              className="px-2 py-1 hover:text-foreground transition"
-              title="Decrease editor font size" aria-label="Decrease editor font size"
+          {!isNotesMode && (
+            <div
+              className={`hidden lg:flex items-center rounded-xl border text-[11px] ${
+                isDark ? "border-border/10 bg-card/[0.03] text-muted-foreground" : "border-border bg-card text-muted-foreground"
+              }`}
             >
-              A-
-            </button>
-            <span className="h-3 w-px bg-card/10" />
-            <button
-              type="button"
-              onClick={() => setFontSize((s) => Math.min(22, s + 1))}
-              className="px-2 py-1 hover:text-foreground transition"
-              title="Increase editor font size" aria-label="Increase editor font size"
-            >
-              A+
-            </button>
-          </div>
+              <button
+                type="button"
+                onClick={() => setFontSize((s) => Math.max(11, s - 1))}
+                className="px-2 py-1 hover:text-foreground transition"
+                title="Decrease editor font size" aria-label="Decrease editor font size"
+              >
+                A-
+              </button>
+              <span className="h-3 w-px bg-card/10" />
+              <button
+                type="button"
+                onClick={() => setFontSize((s) => Math.min(22, s + 1))}
+                className="px-2 py-1 hover:text-foreground transition"
+                title="Increase editor font size" aria-label="Increase editor font size"
+              >
+                A+
+              </button>
+            </div>
+          )}
 
           <button
             type="button"
@@ -537,7 +594,7 @@ export function WorkspaceHeader(props: WorkspaceHeaderProps) {
           isDark ? "bg-background border-border/[0.07]" : "bg-muted border-border"
         }`}
       >
-        {mobilePanes.map((m) => (
+        {visibleMobilePanes.map((m) => (
           <button
             key={m.id}
             type="button"

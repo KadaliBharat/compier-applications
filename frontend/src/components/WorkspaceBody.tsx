@@ -1,6 +1,6 @@
 import type { Dispatch, MouseEvent, SetStateAction } from "react";
 import Editor, { type OnMount } from "@monaco-editor/react";
-import { Terminal, WrapText, X } from "lucide-react";
+import { Code2, Terminal, WrapText, X } from "lucide-react";
 import { ConsolePanel } from "./ConsolePanel";
 import { FileTree, type BulkUploadItem } from "./FileTree";
 import { LegacyDocxCard } from "./LegacyDocxCard";
@@ -33,6 +33,7 @@ interface WorkspaceBodyProps {
   handleDeleteNote: (noteId: string) => Promise<void>;
   handleFlushNotes: () => Promise<void>;
   handleConvertDocxToNote: (node: FileNode) => Promise<void>;
+  onSwitchToCodeMode: () => void;
   runState: "idle" | "compiling" | "running"; consoleChunks: ConsoleChunk[];
   exitInfo: { code: number; durationMs: number } | null; stdinPreset: string;
   runTarget: { language: Language; entryFile: string }; fontSize: number;
@@ -57,7 +58,7 @@ export function WorkspaceBody(props: WorkspaceBodyProps) {
     rightWidth, bottomHeight, consoleDock, consoleCollapsed, wordWrap, mobilePane, sidebarCollapsed,
     saveState, isAuthenticated, notes, activeNote, noteLoading, noteSearch, noteSaveState,
     setNoteSearch, resolveNoteTitle, handleSelectNote, handleCreateNote, handleNoteChange,
-    handleRenameNote, handleDuplicateNote, handleDeleteNote, handleFlushNotes, handleConvertDocxToNote,
+    handleRenameNote, handleDuplicateNote, handleDeleteNote, handleFlushNotes, handleConvertDocxToNote, onSwitchToCodeMode,
     runState, consoleChunks, exitInfo, stdinPreset, runTarget, fontSize, setActiveFilePath,
     setWordWrap, setConsoleCollapsed, setConsoleDock, setStdinPreset, handleSelectFile,
     handleCreateNode, handleBulkUpload, handleRenameNode, handleDeleteNode, handleSetEntryFile,
@@ -65,6 +66,7 @@ export function WorkspaceBody(props: WorkspaceBodyProps) {
     handleManualSave, handleEditorMount, startResizeLeft,
     startResizeRight, startResizeBottom, handleStop, handleNotesChange, handleSendInteractiveInput,
     handleSendEof, clearConsole } = props;
+  const isNotesMode = isNoteTabPath(activeFilePath);
   return (
       <div className="flex flex-1 min-h-0 overflow-hidden">
         {/* Left Explorer */}
@@ -168,32 +170,45 @@ export function WorkspaceBody(props: WorkspaceBodyProps) {
               );
             })}
             <div className="ml-auto px-3 text-[11px] text-muted-foreground shrink-0 hidden sm:flex items-center gap-2">
-              <button
-                type="button"
-                onClick={() => setWordWrap((w) => !w)}
-                title={wordWrap ? "Disable word wrap" : "Enable word wrap"}
-                className={`p-1 rounded-md transition ${
-                  wordWrap
-                    ? "bg-primary/20 text-primary"
-                    : "text-muted-foreground hover:text-primary-foreground hover:bg-card/[0.06]"
-                }`}
-              >
-                <WrapText className="h-3.5 w-3.5" />
-              </button>
-              {consoleCollapsed && (
+              {isNotesMode ? (
                 <button
                   type="button"
-                  onClick={() => setConsoleCollapsed(false)}
-                  className="hidden md:inline-flex items-center gap-1 rounded-md border border-border/10 bg-card/[0.04] hover:bg-card/[0.08] px-2 py-0.5 text-[10px] font-medium text-foreground"
+                  onClick={onSwitchToCodeMode}
+                  className="inline-flex items-center gap-1 rounded-md border border-border bg-card/[0.04] hover:bg-card/[0.09] px-2.5 py-0.5 text-[11px] font-medium text-foreground transition"
                 >
-                  <Terminal className="h-3 w-3 text-success" />
-                  Show Console
+                  <Code2 className="h-3 w-3 text-primary" />
+                  Back to Code
                 </button>
+              ) : (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => setWordWrap((w) => !w)}
+                    title={wordWrap ? "Disable word wrap" : "Enable word wrap"}
+                    className={`p-1 rounded-md transition ${
+                      wordWrap
+                        ? "bg-primary/20 text-primary"
+                        : "text-muted-foreground hover:text-primary-foreground hover:bg-card/[0.06]"
+                    }`}
+                  >
+                    <WrapText className="h-3.5 w-3.5" />
+                  </button>
+                  {consoleCollapsed && (
+                    <button
+                      type="button"
+                      onClick={() => setConsoleCollapsed(false)}
+                      className="hidden md:inline-flex items-center gap-1 rounded-md border border-border/10 bg-card/[0.04] hover:bg-card/[0.08] px-2 py-0.5 text-[10px] font-medium text-foreground"
+                    >
+                      <Terminal className="h-3 w-3 text-success" />
+                      Show Console
+                    </button>
+                  )}
+                  <span className="hidden lg:inline">Run target:</span>
+                  <span className="rounded-md bg-success/10 border border-success/20 px-2 py-0.5 text-success font-mono text-[10px]">
+                    {runTarget.entryFile}
+                  </span>
+                </>
               )}
-              <span className="hidden lg:inline">Run target:</span>
-              <span className="rounded-md bg-success/10 border border-success/20 px-2 py-0.5 text-success font-mono text-[10px]">
-                {runTarget.entryFile}
-              </span>
             </div>
           </div>
 
@@ -259,8 +274,8 @@ export function WorkspaceBody(props: WorkspaceBodyProps) {
             )}
           </div>
 
-          {/* Bottom-Docked Console (Desktop) */}
-          {consoleDock === "bottom" && !consoleCollapsed && (
+          {/* Bottom-Docked Console (Coding mode only — auto-hidden in Notes mode) */}
+          {!isNotesMode && consoleDock === "bottom" && !consoleCollapsed && (
             <>
               <div
                 onMouseDown={startResizeBottom}
@@ -292,8 +307,8 @@ export function WorkspaceBody(props: WorkspaceBodyProps) {
           )}
         </div>
 
-        {/* Right Console / Stdin / Notes */}
-        {(consoleDock === "right" && !consoleCollapsed) && (
+        {/* Right Console / Stdin / Notes (Coding mode only — auto-hidden in Notes mode) */}
+        {!isNotesMode && consoleDock === "right" && !consoleCollapsed && (
           <div
             onMouseDown={startResizeRight}
             role="separator" aria-label="Resize console" aria-orientation="vertical" tabIndex={0}
@@ -301,7 +316,7 @@ export function WorkspaceBody(props: WorkspaceBodyProps) {
           />
         )}
 
-        {(!consoleCollapsed || mobilePane === "console") && (
+        {!isNotesMode && (!consoleCollapsed || mobilePane === "console") && (
           <div
             style={cssVariables({ "--right-w": `${rightWidth}px` })}
             className={`${
