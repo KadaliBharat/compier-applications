@@ -61,6 +61,14 @@ def build_object_key(user_id: str, project_id: str, node_id: str) -> str:
     return f"users/{uid}/projects/{pid}/files/{nid}"
 
 
+def build_note_object_key(user_id: str, project_id: str, note_id: str) -> str:
+    """Build immutable, cloud-neutral key: users/{user_id}/projects/{project_id}/notes/{note_id}.json."""
+    uid = _validate_key_segment(user_id, "user_id")
+    pid = _validate_key_segment(project_id, "project_id")
+    nid = _validate_key_segment(note_id, "note_id")
+    return f"users/{uid}/projects/{pid}/notes/{nid}.json"
+
+
 def build_project_prefix(user_id: str, project_id: str) -> str:
     """Prefix covering all stored file objects belonging to one project."""
     uid = _validate_key_segment(user_id, "user_id")

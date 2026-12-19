@@ -135,3 +135,21 @@ def run_safe_migrations(target_engine: Engine) -> None:
         conn.execute(text("CREATE INDEX IF NOT EXISTS ix_admin_audit_logs_action ON admin_audit_logs (action)"))
         conn.execute(text("CREATE INDEX IF NOT EXISTS ix_admin_audit_logs_target_user_id ON admin_audit_logs (target_user_id)"))
         conn.execute(text("CREATE INDEX IF NOT EXISTS ix_admin_audit_logs_created_at ON admin_audit_logs (created_at)"))
+        conn.execute(
+            text(
+                "CREATE TABLE IF NOT EXISTS notes ("
+                "id VARCHAR(36) PRIMARY KEY, "
+                "user_id VARCHAR(36) NOT NULL REFERENCES users(id) ON DELETE CASCADE, "
+                "project_id VARCHAR(36) NOT NULL REFERENCES projects(id) ON DELETE CASCADE, "
+                "title VARCHAR(200) NOT NULL DEFAULT 'Untitled Note', "
+                "object_key VARCHAR(512), "
+                "content_sha256 VARCHAR(64), "
+                "content_size_bytes INTEGER, "
+                "created_at DATETIME NOT NULL, "
+                "updated_at DATETIME NOT NULL)"
+            )
+        )
+        conn.execute(text("CREATE INDEX IF NOT EXISTS ix_notes_user_id ON notes (user_id)"))
+        conn.execute(text("CREATE INDEX IF NOT EXISTS ix_notes_project_id ON notes (project_id)"))
+        conn.execute(text("CREATE INDEX IF NOT EXISTS ix_notes_object_key ON notes (object_key)"))
+        conn.execute(text("CREATE INDEX IF NOT EXISTS ix_notes_updated_at ON notes (updated_at)"))

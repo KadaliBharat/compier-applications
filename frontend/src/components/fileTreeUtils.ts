@@ -1,5 +1,5 @@
 import JSZip from "jszip";
-import { isDocxPath, uint8ArrayToDocxDataUri } from "../utils/docxCodec";
+import { isDocxPath, uint8ArrayToDocxDataUri } from "../utils/legacyDocx";
 
 export function isUnsupportedOfficeDoc(path: string): boolean {
   const lower = path.trim().toLowerCase();

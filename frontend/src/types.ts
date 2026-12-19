@@ -146,6 +146,23 @@ export interface FileNode {
   updated_at?: string;
 }
 
+export type NoteBlock = Record<string, unknown>;
+
+export interface NoteSummary {
+  id: string;
+  user_id?: string;
+  project_id: string;
+  title: string;
+  content_sha256?: string | null;
+  content_size_bytes?: number | null;
+  created_at?: string;
+  updated_at?: string;
+}
+
+export interface NoteDocument extends NoteSummary {
+  content: NoteBlock[];
+}
+
 export interface Project {
   id: string;
   name: string;

@@ -10,6 +10,9 @@ import {
   DashboardData,
   FileNode,
   Language,
+  NoteBlock,
+  NoteDocument,
+  NoteSummary,
   Project,
   User,
   UserRole,
@@ -332,6 +335,46 @@ export const api = {
     }
     return res.blob();
   },
+
+  // Structured Programming Notes (BlockNote JSON stored in S3 / local storage)
+  listNotes: (projectId: string, q?: string) => {
+    const suffix = q && q.trim() ? `?q=${encodeURIComponent(q.trim())}` : "";
+    return request<NoteSummary[]>(`/api/projects/${projectId}/notes${suffix}`);
+  },
+
+  createNote: (projectId: string, payload: { title: string; content?: NoteBlock[] }) =>
+    request<NoteDocument>(`/api/projects/${projectId}/notes`, {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+
+  getNote: (projectId: string, noteId: string) =>
+    request<NoteDocument>(`/api/projects/${projectId}/notes/${noteId}`),
+
+  updateNote: (
+    projectId: string,
+    noteId: string,
+    payload: { title?: string; content?: NoteBlock[] }
+  ) =>
+    request<NoteDocument>(`/api/projects/${projectId}/notes/${noteId}`, {
+      method: "PATCH",
+      body: JSON.stringify(payload),
+    }),
+
+  duplicateNote: (projectId: string, noteId: string) =>
+    request<NoteDocument>(`/api/projects/${projectId}/notes/${noteId}/duplicate`, {
+      method: "POST",
+    }),
+
+  deleteNote: (projectId: string, noteId: string) =>
+    request<void>(`/api/projects/${projectId}/notes/${noteId}`, {
+      method: "DELETE",
+    }),
+
+  convertDocxToNote: (projectId: string, nodeId: string) =>
+    request<NoteDocument>(`/api/projects/${projectId}/notes/import-docx/${nodeId}`, {
+      method: "POST",
+    }),
 
   runtimeInfo: () =>
     request<{

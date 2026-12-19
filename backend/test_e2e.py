@@ -31,7 +31,7 @@ import sys  # noqa: E402
 from app.config import Settings  # noqa: E402
 from app.database import SessionLocal, run_safe_migrations  # noqa: E402
 from app.main import app  # noqa: E402
-from app.models import ActivityLog, AuthEvent, AuthToken, ExecutionLog, FileNode, Project, User, new_uuid  # noqa: E402
+from app.models import ActivityLog, AuthEvent, AuthToken, ExecutionLog, FileNode, Note, Project, User, new_uuid  # noqa: E402
 from app.security import hash_token, reset_rate_limits  # noqa: E402
 from app.storage import (  # noqa: E402
     LocalStorageBackend,
@@ -1586,6 +1586,107 @@ def run_all_tests():
             assert "object_key" not in str(adm_prev_json).lower()
 
         print("[PASS] Microsoft Word (.docx) creation, binary upload/download, ZIP export, validation, compiler exclusion, RBAC & admin preview")
+
+        # 9c. Structured Programming Notes (BlockNote JSON in storage, search, rename, duplicate, delete, cross-user 404, non-destructive DOCX conversion)
+        sample_blocks = [
+            {"type": "heading", "props": {"level": 1}, "content": [{"type": "text", "text": "Java Collections", "styles": {}}], "children": []},
+            {"type": "paragraph", "content": [{"type": "text", "text": "ArrayList vs LinkedList notes", "styles": {"bold": True}}], "children": []},
+            {
+                "type": "table",
+                "content": {
+                    "type": "tableContent",
+                    "rows": [
+                        {"cells": [[{"type": "text", "text": "Structure", "styles": {}}], [{"type": "text", "text": "Lookup", "styles": {}}]]},
+                        {"cells": [[{"type": "text", "text": "ArrayList", "styles": {}}], [{"type": "text", "text": "O(1)", "styles": {}}]]},
+                    ],
+                },
+                "children": [],
+            },
+            {"type": "codeBlock", "props": {"language": "java"}, "content": [{"type": "text", "text": "List<String> list = new ArrayList<>();", "styles": {}}], "children": []},
+        ]
+        # Guests cannot access cloud Notes API
+        assert anon.get(f"/api/projects/{java_proj['id']}/notes").status_code == 401
+
+        r_n_create = client_a.post(
+            f"/api/projects/{java_proj['id']}/notes",
+            headers=csrf_headers(client_a),
+            json={"title": "Java Basics", "content": sample_blocks},
+        )
+        assert r_n_create.status_code == 201, r_n_create.text
+        n_doc = r_n_create.json()
+        assert n_doc["title"] == "Java Basics"
+        assert "object_key" not in n_doc
+        assert n_doc["content_sha256"] and n_doc["content_size_bytes"] > 0
+        assert len(n_doc["content"]) == 4
+
+        # Verify SQLite metadata + real JSON stored in storage backend under users/{uid}/projects/{pid}/notes/{nid}.json
+        with SessionLocal() as db:
+            db_note = db.query(Note).filter(Note.id == n_doc["id"]).first()
+            assert db_note is not None and db_note.object_key and db_note.object_key.endswith(f"/notes/{n_doc['id']}.json")
+            orig_note_key = db_note.object_key
+            raw_note_bytes = storage.get_bytes(orig_note_key)
+            assert b"Java Collections" in raw_note_bytes and b"ArrayList" in raw_note_bytes
+
+        # Search + Rename (object_key stays immutable!) + Content update
+        r_n_search = client_a.get(f"/api/projects/{java_proj['id']}/notes?q=Basics")
+        assert r_n_search.status_code == 200 and len(r_n_search.json()) == 1
+        assert "object_key" not in r_n_search.json()[0]
+        assert len(client_a.get(f"/api/projects/{java_proj['id']}/notes?q=NonExistent").json()) == 0
+
+        r_n_ren = client_a.patch(
+            f"/api/projects/{java_proj['id']}/notes/{n_doc['id']}",
+            headers=csrf_headers(client_a),
+            json={"title": "OOP Concepts"},
+        )
+        assert r_n_ren.status_code == 200 and r_n_ren.json()["title"] == "OOP Concepts"
+        with SessionLocal() as db:
+            assert db.query(Note).filter(Note.id == n_doc["id"]).first().object_key == orig_note_key
+
+        # Duplicate Note
+        r_n_dup = client_a.post(
+            f"/api/projects/{java_proj['id']}/notes/{n_doc['id']}/duplicate",
+            headers=csrf_headers(client_a),
+        )
+        assert r_n_dup.status_code == 201 and r_n_dup.json()["title"] == "OOP Concepts (Copy)"
+        dup_id = r_n_dup.json()["id"]
+        assert dup_id != n_doc["id"]
+
+        # Cross-user ownership isolation (User B gets 404)
+        assert client_b.get(f"/api/projects/{java_proj['id']}/notes").status_code == 404
+        assert client_b.get(f"/api/projects/{java_proj['id']}/notes/{n_doc['id']}").status_code == 404
+        assert client_b.patch(
+            f"/api/projects/{java_proj['id']}/notes/{n_doc['id']}",
+            headers=csrf_headers(client_b),
+            json={"title": "Hacked"},
+        ).status_code == 404
+        assert client_b.delete(
+            f"/api/projects/{java_proj['id']}/notes/{n_doc['id']}",
+            headers=csrf_headers(client_b),
+        ).status_code == 404
+
+        # Non-destructive legacy .docx -> BlockNote Note conversion
+        r_conv = client_a.post(
+            f"/api/projects/{java_proj['id']}/notes/import-docx/{spec_node['id']}",
+            headers=csrf_headers(client_a),
+        )
+        assert r_conv.status_code == 201, r_conv.text
+        conv_note = r_conv.json()
+        assert conv_note["title"] == "Spec"
+        conv_text = str(conv_note["content"])
+        assert "Project Specification" in conv_text and "Compiler" in conv_text
+        # Original .docx remains completely intact and downloadable!
+        assert client_a.get(f"/api/projects/{java_proj['id']}/nodes/{spec_node['id']}/download").status_code == 200
+
+        # Delete duplicated note removes both SQLite row and storage object
+        with SessionLocal() as db:
+            dup_key = db.query(Note).filter(Note.id == dup_id).first().object_key
+        assert client_a.delete(
+            f"/api/projects/{java_proj['id']}/notes/{dup_id}",
+            headers=csrf_headers(client_a),
+        ).status_code == 204
+        assert not storage.exists(dup_key)
+
+        print("[PASS] Programming Notes (BlockNote JSON in storage, search, rename, duplicate, delete, cross-user 404, non-destructive DOCX conversion)")
 
         # 10. Account deletion & user prefix purge
         with SessionLocal() as db:

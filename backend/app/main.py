@@ -6,7 +6,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
-from . import admin, auth, profile, projects, runner
+from . import admin, auth, notes, profile, projects, runner
 from .config import get_settings
 from .database import Base, engine, run_safe_migrations
 
@@ -40,6 +40,7 @@ app.include_router(auth.router)
 app.include_router(admin.router)
 app.include_router(profile.router)
 app.include_router(projects.router)
+app.include_router(notes.router)
 app.include_router(runner.router)
 
 

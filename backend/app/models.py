@@ -54,6 +54,7 @@ class Project(Base):
 
     owner = relationship("User", back_populates="projects")
     nodes = relationship("FileNode", back_populates="project", cascade="all, delete-orphan")
+    note_docs = relationship("Note", back_populates="project", cascade="all, delete-orphan")
 
 
 class FileNode(Base):
@@ -73,6 +74,22 @@ class FileNode(Base):
     updated_at = Column(DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False)
 
     project = relationship("Project", back_populates="nodes")
+
+
+class Note(Base):
+    __tablename__ = "notes"
+
+    id = Column(String(36), primary_key=True, default=new_uuid)
+    user_id = Column(String(36), ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+    project_id = Column(String(36), ForeignKey("projects.id", ondelete="CASCADE"), nullable=False, index=True)
+    title = Column(String(200), nullable=False, default="Untitled Note")
+    object_key = Column(String(512), nullable=True, index=True)
+    content_sha256 = Column(String(64), nullable=True)
+    content_size_bytes = Column(Integer, nullable=True)
+    created_at = Column(DateTime(timezone=True), default=utcnow, nullable=False)
+    updated_at = Column(DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False)
+
+    project = relationship("Project", back_populates="note_docs")
 
 
 class ActivityLog(Base):

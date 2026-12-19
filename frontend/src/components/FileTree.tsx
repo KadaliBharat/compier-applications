@@ -1,7 +1,9 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
+  BookOpen,
   ChevronDown,
   ChevronRight,
+  Copy,
   Download,
   FileCode2,
   FileJson,
@@ -13,10 +15,11 @@ import {
   FolderUp,
   Pencil,
   PlayCircle,
+  Search,
   Trash2,
   Upload,
 } from "lucide-react";
-import { FileNode } from "../types";
+import { FileNode, NoteSummary } from "../types";
 import { ModalShell } from "./ui/Primitives";
 import {
   buildTree,
@@ -42,6 +45,14 @@ interface FileTreeProps {
   onSetEntryFile: (path: string) => void;
   onDownloadZip: () => void;
   onDownloadNode?: (node: FileNode) => void;
+  notes?: NoteSummary[];
+  noteSearch?: string;
+  onNoteSearchChange?: (q: string) => void;
+  onSelectNote?: (noteId: string) => void;
+  onCreateNote?: (title?: string) => Promise<void>;
+  onRenameNote?: (noteId: string, newTitle: string) => Promise<void>;
+  onDuplicateNote?: (noteId: string) => Promise<void>;
+  onDeleteNote?: (noteId: string) => Promise<void>;
   isDark: boolean;
 }
 
@@ -89,9 +100,24 @@ export const FileTree: React.FC<FileTreeProps> = ({
   onSetEntryFile,
   onDownloadZip,
   onDownloadNode,
+  notes = [],
+  noteSearch = "",
+  onNoteSearchChange,
+  onSelectNote,
+  onCreateNote,
+  onRenameNote,
+  onDuplicateNote,
+  onDeleteNote,
   isDark,
 }) => {
   const [expanded, setExpanded] = useState<Record<string, boolean>>({ src: true, utils: true, notes: true });
+  const [notesExpanded, setNotesExpanded] = useState(true);
+  const [showNoteSearch, setShowNoteSearch] = useState(false);
+  const [creatingNote, setCreatingNote] = useState(false);
+  const [newNoteTitle, setNewNoteTitle] = useState("");
+  const [renamingNoteId, setRenamingNoteId] = useState<string | null>(null);
+  const [renameNoteValue, setRenameNoteValue] = useState("");
+  const [confirmDeleteNote, setConfirmDeleteNote] = useState<NoteSummary | null>(null);
   const [creating, setCreating] = useState<{ parentPath: string; isFolder: boolean; kind: CreateKind } | null>(null);
   const [createValue, setCreateValue] = useState("");
   const [showNewMenu, setShowNewMenu] = useState(false);
@@ -502,14 +528,21 @@ export const FileTree: React.FC<FileTreeProps> = ({
                   <span>New Folder</span>
                 </button>
                 <div className="my-1 border-t border-border/20" />
-                <button
-                  type="button"
-                  onClick={() => startCreate("", false, "docx")}
-                  className="flex w-full items-center gap-2 px-3 py-1.5 text-left hover:bg-primary/15"
-                >
-                  <span className="inline-flex h-4 w-4 items-center justify-center rounded bg-blue-600 text-[9px] font-bold text-white">W</span>
-                  <span>New Word Document (.docx)</span>
-                </button>
+                {onCreateNote && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowNewMenu(false);
+                      setNotesExpanded(true);
+                      setCreatingNote(true);
+                      setNewNoteTitle("");
+                    }}
+                    className="flex w-full items-center gap-2 px-3 py-1.5 text-left hover:bg-primary/15"
+                  >
+                    <BookOpen className="h-3.5 w-3.5 text-indigo-400" />
+                    <span>New Note</span>
+                  </button>
+                )}
               </div>
             </>
           )}
@@ -570,6 +603,222 @@ export const FileTree: React.FC<FileTreeProps> = ({
         ) : (
           renderItems(tree, 0)
         )}
+
+        {/* Dedicated Programming Notes Section */}
+        {onCreateNote && onSelectNote && (
+          <div className="mt-2 border-t border-border/[0.07] pt-1.5">
+            <div className="group flex items-center justify-between px-2.5 py-1 text-xs font-semibold text-foreground hover:bg-card/[0.04]">
+              <button
+                type="button"
+                onClick={() => setNotesExpanded((v) => !v)}
+                className="flex min-w-0 flex-1 items-center gap-1.5 text-left"
+              >
+                {notesExpanded ? (
+                  <ChevronDown className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
+                ) : (
+                  <ChevronRight className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
+                )}
+                <BookOpen className="h-3.5 w-3.5 text-indigo-400 shrink-0" />
+                <span className="truncate">Notes</span>
+                <span className="ml-1 rounded bg-indigo-500/15 px-1.5 text-[10px] font-medium text-indigo-400">
+                  {notes.length}
+                </span>
+              </button>
+              <div className="flex items-center gap-0.5">
+                {onNoteSearchChange && (
+                  <button
+                    type="button"
+                    title="Search Notes"
+                    aria-label="Search Notes"
+                    onClick={() => {
+                      setNotesExpanded(true);
+                      setShowNoteSearch((v) => !v);
+                    }}
+                    className={`p-1 rounded hover:bg-card/10 ${showNoteSearch ? "text-primary" : "text-muted-foreground hover:text-foreground"}`}
+                  >
+                    <Search className="h-3 w-3" />
+                  </button>
+                )}
+                <button
+                  type="button"
+                  title="New Note"
+                  aria-label="New Note"
+                  onClick={() => {
+                    setNotesExpanded(true);
+                    setCreatingNote(true);
+                    setNewNoteTitle("");
+                  }}
+                  className="p-1 rounded text-muted-foreground hover:bg-card/10 hover:text-foreground"
+                >
+                  <FilePlus className="h-3 w-3" />
+                </button>
+              </div>
+            </div>
+
+            {notesExpanded && (
+              <div className="ml-4 border-l border-border/[0.08] py-0.5">
+                {showNoteSearch && onNoteSearchChange && (
+                  <div className="px-2 py-1">
+                    <input
+                      type="text"
+                      value={noteSearch}
+                      onChange={(e) => onNoteSearchChange(e.target.value)}
+                      placeholder="Search notes..."
+                      aria-label="Search notes"
+                      className={`w-full rounded-md border px-2 py-1 text-[11px] focus:outline-none focus:border-primary ${
+                        isDark
+                          ? "bg-editor border-border/20 text-foreground placeholder:text-muted-foreground"
+                          : "bg-card border-border text-foreground"
+                      }`}
+                    />
+                  </div>
+                )}
+
+                {creatingNote && (
+                  <div className="flex items-center gap-1.5 px-2.5 py-1">
+                    <span className="inline-flex h-4 w-4 items-center justify-center rounded bg-indigo-600 text-[9px] font-bold text-white shrink-0">
+                      N
+                    </span>
+                    <input
+                      autoFocus
+                      value={newNoteTitle}
+                      onChange={(e) => setNewNoteTitle(e.target.value)}
+                      placeholder="Note title (e.g. OOP Concepts)"
+                      aria-label="New note title"
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter") {
+                          const title = newNoteTitle.trim();
+                          setCreatingNote(false);
+                          if (title) void onCreateNote(title);
+                        } else if (e.key === "Escape") {
+                          setCreatingNote(false);
+                        }
+                      }}
+                      onBlur={() => {
+                        const title = newNoteTitle.trim();
+                        setCreatingNote(false);
+                        if (title) void onCreateNote(title);
+                      }}
+                      className={`w-full rounded-md px-2 py-0.5 text-xs border focus:outline-none ${
+                        isDark
+                          ? "bg-editor border-primary text-primary-foreground"
+                          : "bg-card border-primary text-foreground"
+                      }`}
+                    />
+                  </div>
+                )}
+
+                {notes.length === 0 && !creatingNote ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setCreatingNote(true);
+                      setNewNoteTitle("");
+                    }}
+                    className="w-full px-3 py-1.5 text-left text-[11px] text-muted-foreground hover:text-indigo-400"
+                  >
+                    + Create your first note
+                  </button>
+                ) : (
+                  notes.map((n) => {
+                    const isSelected = activePath === `note:${n.id}`;
+                    return (
+                      <div
+                        key={n.id}
+                        role="treeitem"
+                        aria-selected={isSelected}
+                        onClick={() => {
+                          if (renamingNoteId !== n.id) onSelectNote(n.id);
+                        }}
+                        className={`group flex cursor-pointer items-center gap-1.5 px-2.5 py-1 text-xs transition ${
+                          isSelected
+                            ? isDark
+                              ? "bg-indigo-500/20 text-foreground border-r-2 border-indigo-500"
+                              : "bg-indigo-50 text-indigo-900 border-r-2 border-indigo-600"
+                            : "text-muted-foreground hover:bg-card/[0.05] hover:text-foreground"
+                        }`}
+                      >
+                        <span className="inline-flex h-4 w-4 items-center justify-center rounded bg-indigo-600 text-[9px] font-bold text-white shrink-0">
+                          N
+                        </span>
+                        {renamingNoteId === n.id ? (
+                          <input
+                            autoFocus
+                            value={renameNoteValue}
+                            onChange={(e) => setRenameNoteValue(e.target.value)}
+                            onKeyDown={(e) => {
+                              if (e.key === "Enter") {
+                                const val = renameNoteValue.trim();
+                                setRenamingNoteId(null);
+                                if (val && onRenameNote) void onRenameNote(n.id, val);
+                              } else if (e.key === "Escape") {
+                                setRenamingNoteId(null);
+                              }
+                            }}
+                            onBlur={() => {
+                              const val = renameNoteValue.trim();
+                              setRenamingNoteId(null);
+                              if (val && onRenameNote) void onRenameNote(n.id, val);
+                            }}
+                            className={`w-full rounded px-1.5 py-0.5 text-xs border focus:outline-none ${
+                              isDark ? "bg-editor border-primary text-foreground" : "bg-card border-primary text-foreground"
+                            }`}
+                          />
+                        ) : (
+                          <>
+                            <span className="truncate flex-1">{n.title}</span>
+                            <div className="hidden group-hover:flex items-center gap-0.5 shrink-0">
+                              {onRenameNote && (
+                                <button
+                                  type="button"
+                                  title="Rename Note"
+                                  onClick={(ev) => {
+                                    ev.stopPropagation();
+                                    setRenamingNoteId(n.id);
+                                    setRenameNoteValue(n.title);
+                                  }}
+                                  className="p-0.5 rounded hover:bg-card/10 text-muted-foreground hover:text-foreground"
+                                >
+                                  <Pencil className="h-3 w-3" />
+                                </button>
+                              )}
+                              {onDuplicateNote && (
+                                <button
+                                  type="button"
+                                  title="Duplicate Note"
+                                  onClick={(ev) => {
+                                    ev.stopPropagation();
+                                    void onDuplicateNote(n.id);
+                                  }}
+                                  className="p-0.5 rounded hover:bg-card/10 text-muted-foreground hover:text-foreground"
+                                >
+                                  <Copy className="h-3 w-3" />
+                                </button>
+                              )}
+                              {onDeleteNote && (
+                                <button
+                                  type="button"
+                                  title="Delete Note"
+                                  onClick={(ev) => {
+                                    ev.stopPropagation();
+                                    setConfirmDeleteNote(n);
+                                  }}
+                                  className="p-0.5 rounded hover:bg-destructive/20 text-muted-foreground hover:text-destructive"
+                                >
+                                  <Trash2 className="h-3 w-3" />
+                                </button>
+                              )}
+                            </div>
+                          </>
+                        )}
+                      </div>
+                    );
+                  })
+                )}
+              </div>
+            )}
+          </div>
+        )}
       </div>
 
       {/* Footer Hint */}
@@ -579,7 +828,7 @@ export const FileTree: React.FC<FileTreeProps> = ({
         }`}
       >
         <span>Right-click for actions</span>
-        <span>{nodes.filter((n) => !n.is_folder).length} files</span>
+        <span>{nodes.filter((n) => !n.is_folder).length} files{onCreateNote ? ` • ${notes.length} notes` : ""}</span>
       </div>
 
       {/* Context Menu */}
@@ -628,17 +877,20 @@ export const FileTree: React.FC<FileTreeProps> = ({
                 >
                   New Python File
                 </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    const p = ctxMenu.node.path;
-                    setCtxMenu(null);
-                    startCreate(p, false, "docx");
-                  }}
-                  className="w-full text-left px-3 py-1.5 hover:bg-primary/20 text-blue-400"
-                >
-                  New Word Document (.docx)
-                </button>
+                {onCreateNote && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setCtxMenu(null);
+                      setNotesExpanded(true);
+                      setCreatingNote(true);
+                      setNewNoteTitle("");
+                    }}
+                    className="w-full text-left px-3 py-1.5 hover:bg-primary/20 text-indigo-400"
+                  >
+                    New Note
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={() => {
@@ -717,6 +969,41 @@ export const FileTree: React.FC<FileTreeProps> = ({
           </div>
         </>
       )}
+
+      <ModalShell
+        isOpen={confirmDeleteNote !== null}
+        onClose={() => setConfirmDeleteNote(null)}
+        title={confirmDeleteNote ? `Delete note "${confirmDeleteNote.title}"?` : "Delete note"}
+        maxWidth="max-w-xs"
+      >
+        {confirmDeleteNote && (
+          <div className="space-y-3">
+            <p className="text-xs text-muted-foreground leading-relaxed">
+              This note and its stored content will be permanently removed from this project.
+            </p>
+            <div className="flex justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setConfirmDeleteNote(null)}
+                className="rounded-lg px-3 py-1.5 text-xs text-muted-foreground hover:text-foreground"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={async () => {
+                  const target = confirmDeleteNote;
+                  setConfirmDeleteNote(null);
+                  if (onDeleteNote) await onDeleteNote(target.id);
+                }}
+                className="rounded-lg bg-destructive px-3.5 py-1.5 text-xs font-semibold text-destructive-foreground hover:bg-destructive/90"
+              >
+                Delete
+              </button>
+            </div>
+          </div>
+        )}
+      </ModalShell>
 
       <ModalShell
         isOpen={confirmDeleteNode !== null}

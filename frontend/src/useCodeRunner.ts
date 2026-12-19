@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { getRunnerWsUrl } from "./api";
 import type { AuthProviders, ConsoleChunk, Project, User } from "./types";
-import { isBinaryDocumentNode } from "./utils/docxCodec";
+import { isBinaryDocumentNode } from "./utils/legacyDocx";
 
 interface RunTarget {
   language: "java" | "python";

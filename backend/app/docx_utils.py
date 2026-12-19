@@ -148,3 +148,95 @@ def extract_docx_preview_text(raw_bytes: bytes, *, max_chars: int = 20000) -> st
         return combined[:max_chars]
     except Exception:
         return f"{header}\n(Binary Word document content cannot be previewed as text)"
+
+
+def _inline_runs_to_blocknote(paragraph) -> list[dict]:
+    items: list[dict] = []
+    for run in paragraph.runs:
+        text = run.text or ""
+        if not text:
+            continue
+        styles: dict[str, bool] = {}
+        if run.bold:
+            styles["bold"] = True
+        if run.italic:
+            styles["italic"] = True
+        if run.underline:
+            styles["underline"] = True
+        if run.font and run.font.strike:
+            styles["strike"] = True
+        entry: dict = {"type": "text", "text": text, "styles": styles}
+        items.append(entry)
+    if not items and (paragraph.text or "").strip():
+        items.append({"type": "text", "text": paragraph.text, "styles": {}})
+    return items
+
+
+def docx_bytes_to_blocknote_blocks(raw_bytes: bytes) -> list[dict]:
+    """Convert legacy .docx bytes into BlockNote JSON blocks non-destructively."""
+    from docx.oxml.table import CT_Tbl
+    from docx.oxml.text.paragraph import CT_P
+    from docx.table import Table as DocxTable
+    from docx.text.paragraph import Paragraph as DocxParagraph
+
+    doc = Document(io.BytesIO(raw_bytes))
+    blocks: list[dict] = []
+    for child in doc.element.body.iterchildren():
+        if isinstance(child, CT_P):
+            p = DocxParagraph(child, doc)
+            text = (p.text or "").strip()
+            style_name = (p.style.name if p.style else "") or ""
+            inlines = _inline_runs_to_blocknote(p)
+            if not text and not inlines:
+                continue
+            if style_name.startswith("Heading"):
+                level = 1
+                for digit in ("1", "2", "3"):
+                    if digit in style_name:
+                        level = int(digit)
+                        break
+                blocks.append({
+                    "type": "heading",
+                    "props": {"level": level},
+                    "content": inlines,
+                    "children": [],
+                })
+            elif "List Bullet" in style_name:
+                blocks.append({
+                    "type": "bulletListItem",
+                    "content": inlines,
+                    "children": [],
+                })
+            elif "List Number" in style_name:
+                blocks.append({
+                    "type": "numberedListItem",
+                    "content": inlines,
+                    "children": [],
+                })
+            else:
+                blocks.append({
+                    "type": "paragraph",
+                    "content": inlines,
+                    "children": [],
+                })
+        elif isinstance(child, CT_Tbl):
+            tbl = DocxTable(child, doc)
+            rows_payload = []
+            for row in tbl.rows:
+                cells = [
+                    [{"type": "text", "text": c.text.strip(), "styles": {}}] if c.text.strip() else []
+                    for c in row.cells
+                ]
+                rows_payload.append({"cells": cells})
+            if rows_payload:
+                blocks.append({
+                    "type": "table",
+                    "content": {
+                        "type": "tableContent",
+                        "rows": rows_payload,
+                    },
+                    "children": [],
+                })
+    if not blocks:
+        blocks.append({"type": "paragraph", "content": [], "children": []})
+    return blocks

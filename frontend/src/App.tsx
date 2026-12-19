@@ -10,6 +10,7 @@ import { DashboardTab, ProfileDashboard } from "./components/ProfileDashboard";
 import { Badge, Button } from "./components/ui/Primitives";
 import { useCloudWorkspace } from "./useCloudWorkspace";
 import { useCodeRunner } from "./useCodeRunner";
+import { isNoteTabPath, useProjectNotes } from "./useProjectNotes";
 import { useWorkspaceFiles } from "./useWorkspaceFiles";
 import type { PendingSaveEntry } from "./useWorkspaceFiles";
 import { GUEST_STORAGE_KEY, LAST_PROJECT_KEY, PREFS_KEY, loadGuestProjects, loadPrefs } from "./workspaceStorage";
@@ -127,14 +128,42 @@ export default function App() {
     [activeProject, activeFilePath]
   );
 
+  const {
+    filteredNotes,
+    activeNote,
+    noteLoading,
+    noteSearch,
+    noteSaveState,
+    setNoteSearch,
+    flushPendingNoteSaves,
+    handleSelectNote,
+    handleCreateNote,
+    handleNoteChange,
+    handleRenameNote,
+    handleDuplicateNote,
+    handleDeleteNote,
+    handleConvertDocxToNote,
+    resolveNoteTitle,
+  } = useProjectNotes({
+    activeProject,
+    activeFilePath,
+    user,
+    setActiveFilePath,
+    setOpenTabs,
+    setMobilePane,
+    showToast,
+  });
+
   useEffect(() => {
     if (!activeProject || !activeProject.nodes) return;
     const files = activeProject.nodes.filter((n) => !n.is_folder);
-    const validTabs = openTabs.filter((t) => files.some((f) => f.path === t));
+    const validTabs = openTabs.filter((t) => isNoteTabPath(t) || files.some((f) => f.path === t));
     if (validTabs.length !== openTabs.length) {
       setOpenTabs(validTabs);
     }
-    if (!activeFilePath || !files.some((f) => f.path === activeFilePath)) {
+    const activeValid =
+      activeFilePath && (isNoteTabPath(activeFilePath) || files.some((f) => f.path === activeFilePath));
+    if (!activeValid) {
       const preferred =
         files.find((f) => f.path === activeProject.entry_file)?.path || files[0]?.path || null;
       setActiveFilePath(preferred);
@@ -145,7 +174,7 @@ export default function App() {
   }, [activeProject, activeFilePath, openTabs]);
 
   const {
-    flushPendingSaves, handleEditorChange, handleWordDocumentChange, handleManualSave, handleSelectFile, handleCloseTab,
+    flushPendingSaves, handleEditorChange, handleManualSave, handleSelectFile, handleCloseTab,
     handleCreateNode, handleBulkUpload, handleRenameNode, handleDeleteNode, handleSetEntryFile,
     handleNotesChange, handleDownloadNode, handleDownloadZip,
   } = useWorkspaceFiles({
@@ -437,14 +466,20 @@ export default function App() {
         openTabs={openTabs} dirtyPaths={dirtyPaths} isDark={isDark} leftWidth={leftWidth}
         rightWidth={rightWidth} bottomHeight={bottomHeight} consoleDock={consoleDock}
         consoleCollapsed={consoleCollapsed} wordWrap={wordWrap} mobilePane={mobilePane}
-        sidebarCollapsed={sidebarCollapsed} saveState={saveState} runState={runState} consoleChunks={consoleChunks}
+        sidebarCollapsed={sidebarCollapsed} saveState={saveState} isAuthenticated={Boolean(user)}
+        notes={filteredNotes} activeNote={activeNote} noteLoading={noteLoading} noteSearch={noteSearch}
+        noteSaveState={noteSaveState} setNoteSearch={setNoteSearch} resolveNoteTitle={resolveNoteTitle}
+        handleSelectNote={handleSelectNote} handleCreateNote={handleCreateNote} handleNoteChange={handleNoteChange}
+        handleRenameNote={handleRenameNote} handleDuplicateNote={handleDuplicateNote} handleDeleteNote={handleDeleteNote}
+        handleFlushNotes={flushPendingNoteSaves} handleConvertDocxToNote={handleConvertDocxToNote}
+        runState={runState} consoleChunks={consoleChunks}
         exitInfo={exitInfo} stdinPreset={stdinPreset} runTarget={runTarget} fontSize={fontSize}
         setActiveFilePath={setActiveFilePath} setWordWrap={setWordWrap} setConsoleCollapsed={setConsoleCollapsed}
         setConsoleDock={setConsoleDock} setStdinPreset={setStdinPreset} handleSelectFile={handleSelectFile}
         handleCreateNode={handleCreateNode} handleBulkUpload={handleBulkUpload} handleRenameNode={handleRenameNode}
         handleDeleteNode={handleDeleteNode} handleSetEntryFile={handleSetEntryFile} handleDownloadZip={handleDownloadZip}
         handleDownloadNode={handleDownloadNode} handleCloseTab={handleCloseTab} handleEditorChange={handleEditorChange}
-        handleWordDocumentChange={handleWordDocumentChange} handleManualSave={handleManualSave} handleEditorMount={handleEditorMount}
+        handleManualSave={handleManualSave} handleEditorMount={handleEditorMount}
         startResizeLeft={startResizeLeft} startResizeRight={startResizeRight} startResizeBottom={startResizeBottom}
         handleStop={handleStop} handleNotesChange={handleNotesChange} handleSendInteractiveInput={handleSendInteractiveInput}
         handleSendEof={handleSendEof} clearConsole={clearConsole}

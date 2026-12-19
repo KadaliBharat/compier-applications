@@ -8,10 +8,9 @@ import type { FileNode, Project, User } from "./types";
 import {
   DOCX_MIME,
   dataUriToUint8Array,
-  editorHtmlToDocxDataUri,
   isBinaryDocumentNode,
   isDocxPath,
-} from "./utils/docxCodec";
+} from "./utils/legacyDocx";
 import { GUEST_STORAGE_KEY } from "./workspaceStorage";
 
 export interface PendingSaveEntry {
@@ -173,18 +172,11 @@ export function useWorkspaceFiles(options: WorkspaceFileOptions) {
 
   const handleCreateNode = useCallback(async (path: string, isFolder: boolean, customContent?: string) => {
     if (!activeProject) return;
-    let content = isFolder
+    const content = isFolder
       ? ""
       : customContent !== undefined
       ? customContent
       : newFileStarter(path, activeProject.language);
-    if (!isFolder && isDocxPath(path) && !content) {
-      content = await editorHtmlToDocxDataUri(
-        "<p></p>",
-        { marginPreset: "normal", pageSize: "letter" },
-        path
-      );
-    }
     if (user) {
       try {
         const updatedNodes = await api.createNode(activeProject.id, { path, is_folder: isFolder, content });

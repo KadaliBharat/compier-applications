@@ -3,11 +3,13 @@ import Editor, { type OnMount } from "@monaco-editor/react";
 import { Terminal, WrapText, X } from "lucide-react";
 import { ConsolePanel } from "./ConsolePanel";
 import { FileTree, type BulkUploadItem } from "./FileTree";
-import { WordEditor } from "./WordEditor";
-import { isDocxPath } from "../utils/docxCodec";
+import { LegacyDocxCard } from "./LegacyDocxCard";
+import { NotesEditor } from "./NotesEditor";
+import { isDocxPath } from "../utils/legacyDocx";
+import { extractNoteId, isNoteTabPath } from "../useProjectNotes";
 import { getMonacoLanguage } from "../workspaceStorage";
 import { cssVariables } from "../workspaceStyles";
-import type { ConsoleChunk, FileNode, Language, Project } from "../types";
+import type { ConsoleChunk, FileNode, Language, NoteBlock, NoteDocument, NoteSummary, Project } from "../types";
 
 interface WorkspaceBodyProps {
   activeProject: Project | undefined; activeFileNode: FileNode | null; activeFilePath: string | null;
@@ -15,6 +17,22 @@ interface WorkspaceBodyProps {
   rightWidth: number; bottomHeight: number; consoleDock: "right" | "bottom"; consoleCollapsed: boolean;
   wordWrap: boolean; mobilePane: "files" | "editor" | "console"; sidebarCollapsed: boolean;
   saveState: "saved" | "saving" | "unsaved" | "error";
+  isAuthenticated: boolean;
+  notes: NoteSummary[];
+  activeNote: NoteDocument | null;
+  noteLoading: boolean;
+  noteSearch: string;
+  noteSaveState: "saved" | "saving" | "unsaved" | "error";
+  setNoteSearch: (q: string) => void;
+  resolveNoteTitle: (noteId: string) => string;
+  handleSelectNote: (noteId: string) => void;
+  handleCreateNote: (title?: string) => Promise<void>;
+  handleNoteChange: (noteId: string, patch: { title?: string; content?: NoteBlock[] }) => void;
+  handleRenameNote: (noteId: string, newTitle: string) => Promise<void>;
+  handleDuplicateNote: (noteId: string) => Promise<void>;
+  handleDeleteNote: (noteId: string) => Promise<void>;
+  handleFlushNotes: () => Promise<void>;
+  handleConvertDocxToNote: (node: FileNode) => Promise<void>;
   runState: "idle" | "compiling" | "running"; consoleChunks: ConsoleChunk[];
   exitInfo: { code: number; durationMs: number } | null; stdinPreset: string;
   runTarget: { language: Language; entryFile: string }; fontSize: number;
@@ -27,7 +45,6 @@ interface WorkspaceBodyProps {
   handleDownloadZip: () => Promise<void>; handleDownloadNode: (node: FileNode) => Promise<void>;
   handleCloseTab: (path: string, event: MouseEvent) => void;
   handleEditorChange: (value: string | undefined) => void;
-  handleWordDocumentChange: (nodeId: string, nextContent: string) => void;
   handleManualSave: () => Promise<void>;
   handleEditorMount: OnMount;
   startResizeLeft: (event: MouseEvent) => void; startResizeRight: (event: MouseEvent) => void;
@@ -38,11 +55,14 @@ interface WorkspaceBodyProps {
 export function WorkspaceBody(props: WorkspaceBodyProps) {
   const { activeProject, activeFileNode, activeFilePath, openTabs, dirtyPaths, isDark, leftWidth,
     rightWidth, bottomHeight, consoleDock, consoleCollapsed, wordWrap, mobilePane, sidebarCollapsed,
-    saveState, runState, consoleChunks, exitInfo, stdinPreset, runTarget, fontSize, setActiveFilePath,
+    saveState, isAuthenticated, notes, activeNote, noteLoading, noteSearch, noteSaveState,
+    setNoteSearch, resolveNoteTitle, handleSelectNote, handleCreateNote, handleNoteChange,
+    handleRenameNote, handleDuplicateNote, handleDeleteNote, handleFlushNotes, handleConvertDocxToNote,
+    runState, consoleChunks, exitInfo, stdinPreset, runTarget, fontSize, setActiveFilePath,
     setWordWrap, setConsoleCollapsed, setConsoleDock, setStdinPreset, handleSelectFile,
     handleCreateNode, handleBulkUpload, handleRenameNode, handleDeleteNode, handleSetEntryFile,
     handleDownloadZip, handleDownloadNode, handleCloseTab, handleEditorChange,
-    handleWordDocumentChange, handleManualSave, handleEditorMount, startResizeLeft,
+    handleManualSave, handleEditorMount, startResizeLeft,
     startResizeRight, startResizeBottom, handleStop, handleNotesChange, handleSendInteractiveInput,
     handleSendEof, clearConsole } = props;
   return (
@@ -68,6 +88,14 @@ export function WorkspaceBody(props: WorkspaceBodyProps) {
                 onSetEntryFile={handleSetEntryFile}
                 onDownloadZip={handleDownloadZip}
                 onDownloadNode={handleDownloadNode}
+                notes={notes}
+                noteSearch={noteSearch}
+                onNoteSearchChange={setNoteSearch}
+                onSelectNote={handleSelectNote}
+                onCreateNote={handleCreateNote}
+                onRenameNote={handleRenameNote}
+                onDuplicateNote={handleDuplicateNote}
+                onDeleteNote={handleDeleteNote}
                 isDark={isDark}
               />
             </div>
@@ -96,15 +124,18 @@ export function WorkspaceBody(props: WorkspaceBodyProps) {
           >
             {openTabs.map((tabPath) => {
               const active = tabPath === activeFilePath;
-              const dirty = dirtyPaths[tabPath];
-              const name = tabPath.split("/").pop() || tabPath;
+              const isNoteTab = isNoteTabPath(tabPath);
+              const dirty = !isNoteTab && dirtyPaths[tabPath];
+              const name = isNoteTab
+                ? resolveNoteTitle(extractNoteId(tabPath))
+                : tabPath.split("/").pop() || tabPath;
               return (
                 <div
                   key={tabPath}
                   onClick={() => setActiveFilePath(tabPath)}
                   role="button" tabIndex={0}
                   onKeyDown={(event) => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); setActiveFilePath(tabPath); } }}
-                  title={tabPath}
+                  title={isNoteTab ? `Note: ${name}` : tabPath}
                   className={`group flex items-center gap-2 px-3.5 py-2 text-xs border-r cursor-pointer shrink-0 transition ${
                     active
                       ? isDark
@@ -115,12 +146,16 @@ export function WorkspaceBody(props: WorkspaceBodyProps) {
                       : "text-muted-foreground hover:bg-secondary/60 border-r-border"
                   }`}
                 >
-                  {isDocxPath(tabPath) && (
+                  {isNoteTab ? (
+                    <span className="inline-flex h-4 w-4 items-center justify-center rounded bg-indigo-600 text-[9px] font-bold text-white shrink-0">
+                      N
+                    </span>
+                  ) : isDocxPath(tabPath) ? (
                     <span className="inline-flex h-4 w-4 items-center justify-center rounded bg-blue-600 text-[9px] font-bold text-white shrink-0">
                       W
                     </span>
-                  )}
-                  <span>{name}</span>
+                  ) : null}
+                  <span className="max-w-[160px] truncate">{name}</span>
                   {dirty && <span className="h-1.5 w-1.5 rounded-full bg-warning" />}
                   <button
                     type="button"
@@ -162,16 +197,33 @@ export function WorkspaceBody(props: WorkspaceBodyProps) {
             </div>
           </div>
 
-          {/* Monaco Code Area / Word Document Editor */}
+          {/* Monaco Code Area / BlockNote Notes Editor / Legacy DOCX Card */}
           <div className="flex-1 min-h-0">
-            {activeFileNode ? (
+            {isNoteTabPath(activeFilePath) ? (
+              noteLoading && !activeNote ? (
+                <div className="flex h-full items-center justify-center text-sm text-muted-foreground">
+                  Loading note...
+                </div>
+              ) : activeNote ? (
+                <NotesEditor
+                  note={activeNote}
+                  saveState={noteSaveState}
+                  isGuest={!isAuthenticated}
+                  onChange={handleNoteChange}
+                  onManualSave={handleFlushNotes}
+                />
+              ) : (
+                <div className="flex h-full items-center justify-center text-sm text-muted-foreground">
+                  Note not found or still loading.
+                </div>
+              )
+            ) : activeFileNode ? (
               isDocxPath(activeFileNode.path) ? (
-                <WordEditor
+                <LegacyDocxCard
                   fileNode={activeFileNode}
-                  saveState={saveState}
-                  onChange={handleWordDocumentChange}
-                  onManualSave={handleManualSave}
-                  onDownloadDocx={handleDownloadNode}
+                  isAuthenticated={isAuthenticated}
+                  onDownload={handleDownloadNode}
+                  onConvertToNote={handleConvertDocxToNote}
                 />
               ) : (
                 <Editor

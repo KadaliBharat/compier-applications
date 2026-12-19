@@ -145,131 +145,118 @@
   }
 }
 
-/* Microsoft Word (.docx) document sheet styles */
-.codz-docx-sheet {
-  color: #111827;
-  font-family: "Calibri", "Inter", system-ui, -apple-system, sans-serif;
-  font-size: 11pt;
-  line-height: 1.5;
-  outline: none;
-  word-wrap: break-word;
+/* BlockNote Notes Editor — Notion/Google Docs style light sheet & crisp tables */
+.codz-blocknote-host .bn-container {
+  --bn-colors-editor-background: #ffffff;
+  --bn-colors-editor-text: #0f172a;
+  font-family: "Inter", system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
 }
 
-.codz-docx-sheet > *:first-child {
-  margin-top: 0;
+.codz-blocknote-host .bn-editor {
+  padding-inline: 0 !important;
+  background: #ffffff !important;
+  color: #0f172a !important;
+  line-height: 1.65;
+  font-size: 15px;
 }
 
-.codz-docx-sheet p {
-  margin: 0 0 0.65em 0;
-  min-height: 1.2em;
-}
-
-.codz-docx-sheet h1 {
-  font-size: 1.75em;
+.codz-blocknote-host .bn-editor [data-content-type="heading"][data-level="1"] {
+  font-size: 1.75rem;
   font-weight: 700;
-  line-height: 1.25;
-  margin: 0.85em 0 0.4em 0;
+  color: #0f172a;
+  margin-top: 1.2rem;
+  margin-bottom: 0.45rem;
+}
+
+.codz-blocknote-host .bn-editor [data-content-type="heading"][data-level="2"] {
+  font-size: 1.38rem;
+  font-weight: 700;
+  color: #1e293b;
+  margin-top: 1rem;
+  margin-bottom: 0.35rem;
+}
+
+.codz-blocknote-host .bn-editor [data-content-type="heading"][data-level="3"] {
+  font-size: 1.15rem;
+  font-weight: 600;
+  color: #334155;
+  margin-top: 0.85rem;
+  margin-bottom: 0.3rem;
+}
+
+.codz-blocknote-host .bn-editor table {
+  border-collapse: collapse !important;
+  width: 100%;
+  margin: 0.85rem 0;
+  border: 1px solid #cbd5e1 !important;
+}
+
+.codz-blocknote-host .bn-editor table tr:last-child td {
+  border-bottom: 1px solid #cbd5e1 !important;
+}
+
+.codz-blocknote-host .bn-editor table tr td:last-child,
+.codz-blocknote-host .bn-editor table tr th:last-child {
+  border-right: 1px solid #cbd5e1 !important;
+}
+
+.codz-blocknote-host .bn-editor th,
+.codz-blocknote-host .bn-editor td {
+  border: 1px solid #cbd5e1 !important;
+  padding: 10px 14px !important;
+  vertical-align: top;
+  min-width: 90px;
+}
+
+.codz-blocknote-host .bn-editor table tr:first-child td,
+.codz-blocknote-host .bn-editor table th {
+  background-color: #f1f5f9 !important;
+  font-weight: 600;
   color: #0f172a;
 }
 
-.codz-docx-sheet h2 {
-  font-size: 1.35em;
-  font-weight: 700;
-  line-height: 1.3;
-  margin: 0.75em 0 0.35em 0;
-  color: #1e293b;
-}
-
-.codz-docx-sheet h3 {
-  font-size: 1.12em;
-  font-weight: 600;
-  line-height: 1.35;
-  margin: 0.65em 0 0.3em 0;
-  color: #1e293b;
-}
-
-.codz-docx-sheet ul {
-  list-style-type: disc;
-  margin: 0.35em 0 0.7em 0;
-  padding-left: 1.65em;
-}
-
-.codz-docx-sheet ol {
-  list-style-type: decimal;
-  margin: 0.35em 0 0.7em 0;
-  padding-left: 1.65em;
-}
-
-.codz-docx-sheet li {
-  margin-bottom: 0.25em;
-}
-
-.codz-docx-sheet li p {
-  margin: 0;
-}
-
-.codz-docx-sheet blockquote {
+.codz-blocknote-host .bn-editor blockquote {
   border-left: 3px solid #6366f1;
-  margin: 0.6em 0;
-  padding-left: 0.9em;
-  color: #475569;
+  background-color: #f8fafc;
+  padding: 0.4rem 1rem;
+  margin: 0.6rem 0;
+  color: #334155;
+  border-radius: 0 6px 6px 0;
 }
 
-.codz-docx-sheet a {
-  color: #2563eb;
+.codz-blocknote-host .bn-editor [data-content-type="codeBlock"] {
+  border-radius: 8px;
+  font-family: "JetBrains Mono", "Fira Code", Consolas, monospace;
+}
+
+.codz-blocknote-host .bn-editor a {
+  color: #4f46e5;
   text-decoration: underline;
-  cursor: pointer;
 }
 
-.codz-docx-sheet table {
-  border-collapse: collapse;
-  table-layout: fixed;
-  width: 100%;
-  margin: 0.75em 0;
-}
-
-.codz-docx-sheet th,
-.codz-docx-sheet td {
-  border: 1px solid #cbd5e1;
-  min-width: 60px;
-  padding: 6px 10px;
-  vertical-align: top;
-  position: relative;
-}
-
-.codz-docx-sheet th {
-  background-color: #f1f5f9;
-  font-weight: 600;
-  text-align: left;
-}
-
-.codz-docx-sheet td p,
-.codz-docx-sheet th p {
-  margin: 0;
-}
-
-.codz-docx-sheet .selectedCell::after {
-  background: rgba(59, 130, 246, 0.14);
-  content: "";
-  inset: 0;
-  pointer-events: none;
-  position: absolute;
-}
-
-.codz-docx-sheet .column-resize-handle {
-  background-color: #3b82f6;
-  bottom: -2px;
-  pointer-events: none;
-  position: absolute;
-  right: -2px;
-  top: 0;
-  width: 3px;
-}
-
-.codz-docx-sheet p.is-editor-empty:first-child::before {
-  color: #94a3b8;
-  content: attr(data-placeholder);
-  float: left;
-  height: 0;
-  pointer-events: none;
+@media print {
+  body * {
+    visibility: hidden;
+  }
+  .codz-note-paper,
+  .codz-note-paper * {
+    visibility: visible;
+  }
+  .codz-no-print {
+    display: none !important;
+  }
+  .codz-note-paper {
+    position: absolute;
+    left: 0;
+    top: 0;
+    width: 100% !important;
+    max-width: none !important;
+    min-height: auto !important;
+    box-shadow: none !important;
+    border: 0 !important;
+    border-radius: 0 !important;
+    padding: 0 !important;
+    margin: 0 !important;
+    background: #ffffff !important;
+  }
 }

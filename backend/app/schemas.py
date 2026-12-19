@@ -434,3 +434,30 @@ class AdminSecurityActionResponse(BaseModel):
     status: str
     message: str
     user: AdminUserOut
+
+
+class CreateNoteRequest(BaseModel):
+    title: str = Field(default="Untitled Note", min_length=1, max_length=200)
+    content: Optional[list[dict]] = None
+
+
+class UpdateNoteRequest(BaseModel):
+    title: Optional[str] = Field(default=None, min_length=1, max_length=200)
+    content: Optional[list[dict]] = None
+
+
+class NoteSummaryOut(BaseModel):
+    id: str
+    user_id: str
+    project_id: str
+    title: str
+    content_sha256: Optional[str] = None
+    content_size_bytes: Optional[int] = None
+    created_at: datetime
+    updated_at: datetime
+
+    model_config = {"from_attributes": True}
+
+
+class NoteDetailOut(NoteSummaryOut):
+    content: list[dict] = Field(default_factory=list)
