@@ -89,6 +89,8 @@ export function WorkspaceBody(props: WorkspaceBodyProps) {
           >
             <div className="w-full h-full">
               <FileTree
+                projectId={activeProject?.id}
+                projectName={activeProject?.name}
                 nodes={activeProject?.nodes || []}
                 activePath={activeFilePath}
                 entryFile={activeProject?.entry_file || ""}
@@ -215,10 +217,6 @@ export function WorkspaceBody(props: WorkspaceBodyProps) {
                       Show Console
                     </button>
                   )}
-                  <span className="hidden lg:inline">Run target:</span>
-                  <span className="rounded-md bg-success/10 border border-success/20 px-2 py-0.5 text-success font-mono text-[10px]">
-                    {runTarget.entryFile}
-                  </span>
                 </>
               )}
             </div>

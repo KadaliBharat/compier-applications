@@ -3,6 +3,8 @@ import {
   BookOpen,
   ChevronDown,
   ChevronRight,
+  ChevronsDownUp,
+  ChevronsUpDown,
   Copy,
   Download,
   FileCode2,
@@ -34,6 +36,8 @@ export type { BulkUploadItem } from "./fileTreeUtils";
 type CreateKind = "java" | "python" | "docx" | "folder";
 
 interface FileTreeProps {
+  projectId?: string;
+  projectName?: string;
   nodes: FileNode[];
   activePath: string | null;
   entryFile: string;
@@ -91,6 +95,8 @@ function getFileBadge(name: string) {
 }
 
 export const FileTree: React.FC<FileTreeProps> = ({
+  projectId,
+  projectName,
   nodes,
   activePath,
   entryFile,
@@ -115,8 +121,8 @@ export const FileTree: React.FC<FileTreeProps> = ({
   isDark,
 }) => {
   const noteImportInputRef = useRef<HTMLInputElement | null>(null);
-  const [expanded, setExpanded] = useState<Record<string, boolean>>({ src: true, utils: true, notes: true });
-  const [notesExpanded, setNotesExpanded] = useState(true);
+  const [expanded, setExpanded] = useState<Record<string, boolean>>({});
+  const [notesExpanded, setNotesExpanded] = useState(false);
   const [showNoteSearch, setShowNoteSearch] = useState(false);
   const [creatingNote, setCreatingNote] = useState(false);
   const [newNoteTitle, setNewNoteTitle] = useState("");
@@ -132,10 +138,35 @@ export const FileTree: React.FC<FileTreeProps> = ({
   const [isDragOver, setIsDragOver] = useState(false);
   const [ctxMenu, setCtxMenu] = useState<{ x: number; y: number; node: FileNode } | null>(null);
   const [confirmDeleteNode, setConfirmDeleteNode] = useState<FileNode | null>(null);
+  const [deletingNode, setDeletingNode] = useState(false);
+  const [deleteNodeError, setDeleteNodeError] = useState<string | null>(null);
   const uploadInputRef = useRef<HTMLInputElement | null>(null);
   const folderInputRef = useRef<HTMLInputElement | null>(null);
 
   const tree = useMemo(() => buildTree(nodes), [nodes]);
+  const allFolderPaths = useMemo(
+    () => nodes.filter((n) => n.is_folder).map((n) => n.path),
+    [nodes]
+  );
+
+  // Always start collapsed when switching projects or loading the workspace
+  useEffect(() => {
+    setExpanded({});
+    setNotesExpanded(false);
+  }, [projectId]);
+
+  const handleCollapseAll = () => {
+    setExpanded({});
+    setNotesExpanded(false);
+  };
+
+  const handleExpandAll = () => {
+    const next: Record<string, boolean> = {};
+    for (const p of allFolderPaths) next[p] = true;
+    setExpanded(next);
+    if (onCreateNote) setNotesExpanded(true);
+  };
+
   const toolButtonClass = `p-1.5 rounded-lg transition ${
     isDark
       ? "text-muted-foreground hover:bg-card/[0.08] hover:text-foreground"
@@ -148,7 +179,7 @@ export const FileTree: React.FC<FileTreeProps> = ({
   }, []);
 
   const toggleFolder = (path: string) => {
-    setExpanded((prev) => ({ ...prev, [path]: !(prev[path] ?? true) }));
+    setExpanded((prev) => ({ ...prev, [path]: !(prev[path] === true) }));
   };
 
   const startCreate = (parentPath: string, isFolder: boolean, kind: CreateKind = isFolder ? "folder" : "java") => {
@@ -284,7 +315,7 @@ export const FileTree: React.FC<FileTreeProps> = ({
 
   const renderItems = (items: TreeItem[], depth: number) => {
     return items.map(({ node, children }) => {
-      const isOpen = expanded[node.path] ?? true;
+      const isOpen = expanded[node.path] === true;
       const isActive = !node.is_folder && activePath === node.path;
       const isEntry = !node.is_folder && entryFile === node.path;
       const isRunnable = node.path.endsWith(".py") || node.path.endsWith(".java");
@@ -424,8 +455,13 @@ export const FileTree: React.FC<FileTreeProps> = ({
                 </button>
                 <button
                   type="button"
-                  title="Delete"
-                  onClick={(event) => { event.stopPropagation(); setConfirmDeleteNode(node); }}
+                  title={node.is_folder ? "Delete folder" : "Delete file"}
+                  aria-label={node.is_folder ? `Delete folder ${node.name}` : `Delete file ${node.name}`}
+                  onClick={(event) => {
+                    event.stopPropagation();
+                    setDeleteNodeError(null);
+                    setConfirmDeleteNode(node);
+                  }}
                   className="p-0.5 rounded hover:bg-destructive/20 text-muted-foreground hover:text-destructive"
                 >
                   <Trash2 className="h-3 w-3" />
@@ -488,6 +524,12 @@ export const FileTree: React.FC<FileTreeProps> = ({
           </button>
           <button type="button" title="Upload Folder" onClick={() => folderInputRef.current?.click()} className={toolButtonClass}>
             <FolderUp className="h-3.5 w-3.5" />
+          </button>
+          <button type="button" title="Collapse All Folders" aria-label="Collapse All" onClick={handleCollapseAll} className={toolButtonClass}>
+            <ChevronsDownUp className="h-3.5 w-3.5" />
+          </button>
+          <button type="button" title="Expand All Folders" aria-label="Expand All" onClick={handleExpandAll} className={toolButtonClass}>
+            <ChevronsUpDown className="h-3.5 w-3.5" />
           </button>
           <button type="button" title="Download Project ZIP" onClick={onDownloadZip} className={toolButtonClass}>
             <Download className="h-3.5 w-3.5" />
@@ -1012,11 +1054,12 @@ export const FileTree: React.FC<FileTreeProps> = ({
               onClick={() => {
                 const n = ctxMenu.node;
                 setCtxMenu(null);
+                setDeleteNodeError(null);
                 setConfirmDeleteNode(n);
               }}
               className="w-full text-left px-3 py-1.5 hover:bg-destructive/20 text-destructive"
             >
-              Delete
+              {ctxMenu.node.is_folder ? "Delete Folder" : "Delete File"}
             </button>
           </div>
         </>
@@ -1059,31 +1102,82 @@ export const FileTree: React.FC<FileTreeProps> = ({
 
       <ModalShell
         isOpen={confirmDeleteNode !== null}
-        onClose={() => setConfirmDeleteNode(null)}
-        title={confirmDeleteNode ? `Delete ${confirmDeleteNode.is_folder ? "folder" : "file"} "${confirmDeleteNode.name}"?` : "Delete item"}
-        maxWidth="max-w-xs"
+        onClose={() => {
+          if (!deletingNode) {
+            setDeleteNodeError(null);
+            setConfirmDeleteNode(null);
+          }
+        }}
+        title={
+          confirmDeleteNode
+            ? confirmDeleteNode.is_folder
+              ? `Delete folder "${confirmDeleteNode.name}"?`
+              : `Delete file "${confirmDeleteNode.name}"?`
+            : "Delete item"
+        }
+        maxWidth="max-w-sm"
       >
         {confirmDeleteNode && (
           <div className="space-y-3">
+            <div className="rounded-lg border border-border bg-muted/40 px-3 py-2 text-[11px] space-y-1">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-muted-foreground">Project</span>
+                <span className="font-semibold text-foreground truncate">{projectName || "Current project"}</span>
+              </div>
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-muted-foreground">{confirmDeleteNode.is_folder ? "Folder" : "File"}</span>
+                <span className="font-mono text-foreground truncate" title={confirmDeleteNode.path}>
+                  {confirmDeleteNode.path}
+                </span>
+              </div>
+            </div>
             <p className="text-xs text-muted-foreground leading-relaxed">
               {confirmDeleteNode.is_folder
-                ? "All files and subfolders inside this folder will be permanently deleted."
-                : "This file will be permanently removed from the project."}
+                ? "All files and subfolders inside this folder will be permanently deleted. The project and sibling folders will remain untouched."
+                : "Only this file will be permanently deleted. Its parent folder, sibling files, and project will remain untouched."}
             </p>
+            {deleteNodeError && (
+              <div className="rounded-lg border border-destructive/30 bg-destructive/10 px-3 py-2 text-xs text-destructive">
+                {deleteNodeError}
+              </div>
+            )}
             <div className="flex justify-end gap-2 pt-1">
-              <button type="button" onClick={() => setConfirmDeleteNode(null)} className="rounded-lg px-3 py-1.5 text-xs text-muted-foreground hover:text-foreground">
+              <button
+                type="button"
+                disabled={deletingNode}
+                onClick={() => {
+                  setDeleteNodeError(null);
+                  setConfirmDeleteNode(null);
+                }}
+                className="rounded-lg px-3 py-1.5 text-xs text-muted-foreground hover:text-foreground disabled:opacity-50"
+              >
                 Cancel
               </button>
               <button
                 type="button"
+                disabled={deletingNode}
                 onClick={async () => {
                   const target = confirmDeleteNode;
-                  setConfirmDeleteNode(null);
-                  await onDeleteNode(target);
+                  setDeletingNode(true);
+                  setDeleteNodeError(null);
+                  try {
+                    await onDeleteNode(target);
+                    setConfirmDeleteNode(null);
+                  } catch (err) {
+                    setDeleteNodeError(
+                      err instanceof Error ? err.message : "Failed to delete item. No changes were applied."
+                    );
+                  } finally {
+                    setDeletingNode(false);
+                  }
                 }}
-                className="rounded-lg bg-destructive px-3.5 py-1.5 text-xs font-semibold text-destructive-foreground hover:bg-destructive/90"
+                className="rounded-lg bg-destructive px-3.5 py-1.5 text-xs font-semibold text-destructive-foreground hover:bg-destructive/90 disabled:opacity-50"
               >
-                Delete
+                {deletingNode
+                  ? "Deleting..."
+                  : confirmDeleteNode.is_folder
+                  ? "Delete Folder"
+                  : "Delete File"}
               </button>
             </div>
           </div>

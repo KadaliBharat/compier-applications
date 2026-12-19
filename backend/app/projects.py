@@ -747,48 +747,86 @@ def update_node(
     return _serialize_nodes(storage, current_user.id, all_nodes, overrides=overrides)
 
 
+def _escape_like_prefix(prefix: str) -> str:
+    return (
+        prefix.replace("\\", "\\\\")
+        .replace("%", "\\%")
+        .replace("_", "\\_")
+    )
+
+
 @router.delete("/{project_id}/nodes/{node_id}", response_model=list[FileNodeOut])
 def delete_node(
     project_id: str,
     node_id: str,
+    request: Request,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
+    verify_csrf(request)
     project = get_owned_project(db, project_id, current_user)
+    if node_id == project.id:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Invalid file ID (matches project ID). Use the Delete Project action to delete a project.",
+        )
+
     node = db.query(FileNode).filter(FileNode.id == node_id, FileNode.project_id == project.id).first()
     if not node:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="File or folder not found")
 
     target_path = node.path
+    is_folder = bool(node.is_folder)
     keys_to_delete: list[str] = []
-    if node.is_folder:
+    if is_folder:
+        like_pattern = f"{_escape_like_prefix(target_path)}/%"
         descendants = (
             db.query(FileNode)
-            .filter(FileNode.project_id == project.id, FileNode.path.like(f"{target_path}/%"))
+            .filter(
+                FileNode.project_id == project.id,
+                FileNode.path.like(like_pattern, escape="\\"),
+            )
             .all()
         )
         keys_to_delete.extend([d.object_key for d in descendants if not d.is_folder and d.object_key])
         db.query(FileNode).filter(
             FileNode.project_id == project.id,
-            FileNode.path.like(f"{target_path}/%"),
+            FileNode.path.like(like_pattern, escape="\\"),
         ).delete(synchronize_session=False)
-    elif node.object_key:
-        keys_to_delete.append(node.object_key)
+    else:
+        if node.object_key:
+            keys_to_delete.append(node.object_key)
 
     db.delete(node)
+    db.flush()
+
+    remaining_nodes = db.query(FileNode).filter(FileNode.project_id == project.id).all()
+    if project.entry_file == target_path or (is_folder and project.entry_file.startswith(f"{target_path}/")):
+        fallback_runnable = next(
+            (n.path for n in remaining_nodes if not n.is_folder and n.path.lower().endswith((".java", ".py"))),
+            "",
+        )
+        project.entry_file = fallback_runnable
+
     project.updated_at = datetime.now(timezone.utc)
-    log_activity(db, current_user.id, "node_deleted", f"Deleted '{target_path}' from {project.name}", project.id)
+    log_activity(
+        db,
+        current_user.id,
+        "node_deleted",
+        f"Deleted {'folder' if is_folder else 'file'} '{target_path}' from {project.name}",
+        project.id,
+    )
     db.commit()
 
     storage = get_storage_backend()
     for obj_key in keys_to_delete:
         try:
+            _assert_owned_object_key(current_user.id, project.id, obj_key)
             storage.delete(obj_key)
         except Exception as exc:
             logger.warning("Failed deleting object key=%s after node removal: %s", obj_key, type(exc).__name__)
 
-    all_nodes = db.query(FileNode).filter(FileNode.project_id == project.id).all()
-    return _serialize_nodes(storage, current_user.id, all_nodes)
+    return _serialize_nodes(storage, current_user.id, remaining_nodes)
 
 
 @router.post("/{project_id}/nodes/upload-binary", response_model=list[FileNodeOut], status_code=status.HTTP_201_CREATED)

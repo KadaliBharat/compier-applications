@@ -306,25 +306,68 @@ export function useWorkspaceFiles(options: WorkspaceFileOptions) {
 
   const handleDeleteNode = useCallback(async (node: FileNode) => {
     if (!activeProject) return;
-    const key = `${activeProject.id}::${node.id}`;
-    const timer = fileTimersRef.current.get(key);
-    if (timer) window.clearTimeout(timer);
-    fileTimersRef.current.delete(key);
-    pendingSavesRef.current.delete(key);
+    if (!node.id || node.id === activeProject.id) {
+      const msg = "Invalid file identifier; refusing to delete.";
+      showToast(msg);
+      throw new Error(msg);
+    }
+
+    const isMatch = (p: string) => p === node.path || (node.is_folder && p.startsWith(`${node.path}/`));
+    let updatedNodes: FileNode[];
+
     if (user) {
       try {
-        const updatedNodes = await api.deleteNode(activeProject.id, node.id);
-        setProjects((previous) => previous.map((project) => project.id === activeProject.id ? { ...project, nodes: updatedNodes } : project));
+        const result = await api.deleteNode(activeProject.id, node.id);
+        if (!Array.isArray(result)) {
+          throw new Error("Unexpected response from server while deleting item.");
+        }
+        updatedNodes = result;
       } catch (error) {
-        showToast(error instanceof Error ? error.message : "Delete failed");
-        return;
+        const msg = error instanceof Error ? error.message : "Delete failed";
+        showToast(msg);
+        throw error instanceof Error ? error : new Error(msg);
       }
     } else {
-      const updatedNodes = (activeProject.nodes || []).filter((item) => !(item.path === node.path || (node.is_folder && item.path.startsWith(`${node.path}/`))));
-      setProjects((previous) => previous.map((project) => project.id === activeProject.id ? { ...project, nodes: updatedNodes } : project));
+      updatedNodes = (activeProject.nodes || []).filter((item) => !isMatch(item.path));
     }
-    setOpenTabs((tabs) => tabs.filter((tab) => !(tab === node.path || (node.is_folder && tab.startsWith(`${node.path}/`)))));
-  }, [activeProject, fileTimersRef, pendingSavesRef, setOpenTabs, setProjects, showToast, user]);
+
+    // Cancel pending autosave timers only for the deleted file (or deleted folder subtree)
+    for (const [saveKey, pending] of Array.from(pendingSavesRef.current.entries())) {
+      if (pending.projectId === activeProject.id && isMatch(pending.path)) {
+        const timer = fileTimersRef.current.get(saveKey);
+        if (timer) window.clearTimeout(timer);
+        fileTimersRef.current.delete(saveKey);
+        pendingSavesRef.current.delete(saveKey);
+      }
+    }
+
+    const remainingFiles = updatedNodes.filter((item) => !item.is_folder);
+    const nextEntryFile = isMatch(activeProject.entry_file)
+      ? remainingFiles.find((f) => f.path.toLowerCase().endsWith(".java") || f.path.toLowerCase().endsWith(".py"))?.path || ""
+      : activeProject.entry_file;
+
+    setProjects((previous) =>
+      previous.map((project) =>
+        project.id === activeProject.id
+          ? { ...project, entry_file: nextEntryFile, nodes: updatedNodes }
+          : project
+      )
+    );
+    setDirtyPaths((prev) => {
+      const next = { ...prev };
+      for (const p of Object.keys(next)) {
+        if (isMatch(p)) delete next[p];
+      }
+      return next;
+    });
+    const remainingTabs = openTabs.filter((tab) => !isMatch(tab));
+    setOpenTabs(remainingTabs);
+    if (activeFilePath && isMatch(activeFilePath)) {
+      const fallback = remainingTabs[remainingTabs.length - 1] || remainingFiles[0]?.path || null;
+      setActiveFilePath(fallback);
+    }
+    showToast(`Deleted ${node.is_folder ? "folder" : "file"} "${node.name}" from ${activeProject.name}`);
+  }, [activeFilePath, activeProject, fileTimersRef, openTabs, pendingSavesRef, setActiveFilePath, setDirtyPaths, setOpenTabs, setProjects, showToast, user]);
 
   const handleSetEntryFile = useCallback(async (path: string) => {
     if (!activeProject) return;

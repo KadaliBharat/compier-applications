@@ -342,7 +342,7 @@ export function WorkspaceHeader(props: WorkspaceHeaderProps) {
                 variant="emerald"
                 size="sm"
                 onClick={handleRun}
-                title={`Compile & Run ${runTarget.entryFile} (Ctrl+Enter)`}
+                title="Compile & Run (Ctrl+Enter)"
                 className="px-4"
               >
                 <Play className="h-3.5 w-3.5 fill-current" />

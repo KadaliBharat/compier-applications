@@ -1748,6 +1748,87 @@ def run_all_tests():
 
         print("[PASS] Rebodocs DOCX Notes (binary S3 storage, save/download, import, search, rename, duplicate, delete, cross-user 404, non-destructive BlockNote->DOCX migration)")
 
+        # 9d. Single-file deletion safety (Program01.java), LIKE wildcard escaping, entry_file fallback, project-ID guard & CSRF
+        r_del_setup = client_a.post(
+            f"/api/projects/{java_proj['id']}/nodes/bulk",
+            headers=csrf_headers(client_a),
+            json={
+                "overwrite": True,
+                "nodes": [
+                    {"path": "operators programs/Arithmetic operations/Main.java", "is_folder": False, "content": "public class Main { public static void main(String[] a) {} }"},
+                    {"path": "operators programs/Arithmetic operations/Program01.java", "is_folder": False, "content": "public class Program01 { public static void main(String[] a) {} }"},
+                    {"path": "operators programs/Arithmetic operations/Program16.java", "is_folder": False, "content": "public class Program16 { public static void main(String[] a) {} }"},
+                    {"path": "operators programs/Arithmetic operations/Program17.java", "is_folder": False, "content": "public class Program17 { public static void main(String[] a) {} }"},
+                    {"path": "operators programs/Arithmetic operations/Program18.java", "is_folder": False, "content": "public class Program18 { public static void main(String[] a) {} }"},
+                    {"path": "operators_test/Alpha.java", "is_folder": False, "content": "class Alpha {}"},
+                    {"path": "operatorsXtest/KeepMe.java", "is_folder": False, "content": "class KeepMe {}"},
+                ],
+            },
+        )
+        assert r_del_setup.status_code in (200, 201), r_del_setup.text
+        nodes_map = {n["path"]: n for n in r_del_setup.json()}
+        p01_node = nodes_map["operators programs/Arithmetic operations/Program01.java"]
+        op_us_folder = nodes_map["operators_test"]
+
+        # Set Program01.java as entry_file, then delete it
+        assert client_a.patch(
+            f"/api/projects/{java_proj['id']}",
+            headers=csrf_headers(client_a),
+            json={"entry_file": p01_node["path"]},
+        ).status_code == 200
+
+        # Project ID passed as node_id must be rejected with 400
+        assert client_a.delete(
+            f"/api/projects/{java_proj['id']}/nodes/{java_proj['id']}",
+            headers=csrf_headers(client_a),
+        ).status_code == 400
+
+        # Missing CSRF header rejected with 403
+        assert client_a.delete(
+            f"/api/projects/{java_proj['id']}/nodes/{p01_node['id']}",
+        ).status_code == 403
+
+        with SessionLocal() as db:
+            p01_obj_key = db.query(FileNode).filter(FileNode.id == p01_node["id"]).first().object_key
+            keep_obj_key = db.query(FileNode).filter(FileNode.id == nodes_map["operatorsXtest/KeepMe.java"]["id"]).first().object_key
+
+        # Delete ONLY Program01.java
+        r_del_p01 = client_a.delete(
+            f"/api/projects/{java_proj['id']}/nodes/{p01_node['id']}",
+            headers=csrf_headers(client_a),
+        )
+        assert r_del_p01.status_code == 200, r_del_p01.text
+        remaining_paths = {n["path"] for n in r_del_p01.json()}
+        assert p01_node["path"] not in remaining_paths
+        assert not storage.exists(p01_obj_key)
+        for must_remain in (
+            "operators programs",
+            "operators programs/Arithmetic operations",
+            "operators programs/Arithmetic operations/Main.java",
+            "operators programs/Arithmetic operations/Program16.java",
+            "operators programs/Arithmetic operations/Program17.java",
+            "operators programs/Arithmetic operations/Program18.java",
+        ):
+            assert must_remain in remaining_paths, f"Unexpectedly deleted: {must_remain}"
+
+        # Verify project still exists and entry_file fell back to a valid remaining file
+        proj_after = client_a.get(f"/api/projects/{java_proj['id']}").json()
+        assert proj_after["entry_file"] != p01_node["path"]
+        assert proj_after["entry_file"].endswith((".java", ".py"))
+
+        # Deleting folder with underscore ("operators_test") must NOT delete "operatorsXtest/KeepMe.java"
+        r_del_us = client_a.delete(
+            f"/api/projects/{java_proj['id']}/nodes/{op_us_folder['id']}",
+            headers=csrf_headers(client_a),
+        )
+        assert r_del_us.status_code == 200
+        paths_after_us = {n["path"] for n in r_del_us.json()}
+        assert "operators_test" not in paths_after_us
+        assert "operators_test/Alpha.java" not in paths_after_us
+        assert "operatorsXtest/KeepMe.java" in paths_after_us
+        assert storage.exists(keep_obj_key)
+        print("[PASS] Single-file deletion (Program01.java), LIKE wildcard escaping, entry_file fallback, project-ID guard & CSRF")
+
         # 10. Account deletion & user prefix purge
         with SessionLocal() as db:
             bob_id = db.query(User).filter(User.email == "bob@gmail.com").first().id
