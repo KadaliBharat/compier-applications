@@ -4,12 +4,12 @@ import { Code2, Terminal, WrapText, X } from "lucide-react";
 import { ConsolePanel } from "./ConsolePanel";
 import { FileTree, type BulkUploadItem } from "./FileTree";
 import { LegacyDocxCard } from "./LegacyDocxCard";
-import { NotesEditor } from "./NotesEditor";
+import { RebodocsNotesEditor } from "./RebodocsNotesEditor";
 import { isDocxPath } from "../utils/legacyDocx";
 import { extractNoteId, isNoteTabPath } from "../useProjectNotes";
 import { getMonacoLanguage } from "../workspaceStorage";
 import { cssVariables } from "../workspaceStyles";
-import type { ConsoleChunk, FileNode, Language, NoteBlock, NoteDocument, NoteSummary, Project } from "../types";
+import type { ConsoleChunk, FileNode, Language, NoteDocument, NoteSummary, Project } from "../types";
 
 interface WorkspaceBodyProps {
   activeProject: Project | undefined; activeFileNode: FileNode | null; activeFilePath: string | null;
@@ -18,6 +18,7 @@ interface WorkspaceBodyProps {
   wordWrap: boolean; mobilePane: "files" | "editor" | "console"; sidebarCollapsed: boolean;
   saveState: "saved" | "saving" | "unsaved" | "error";
   isAuthenticated: boolean;
+  authorName: string;
   notes: NoteSummary[];
   activeNote: NoteDocument | null;
   noteLoading: boolean;
@@ -27,12 +28,19 @@ interface WorkspaceBodyProps {
   resolveNoteTitle: (noteId: string) => string;
   handleSelectNote: (noteId: string) => void;
   handleCreateNote: (title?: string) => Promise<void>;
-  handleNoteChange: (noteId: string, patch: { title?: string; content?: NoteBlock[] }) => void;
+  handleSaveNoteDocx: (noteId: string, bytes: Uint8Array, filename: string) => Promise<void>;
+  handleNoteDirtyChange: (noteId: string, dirty: boolean) => void;
+  registerNoteSaveTrigger: (trigger: (() => Promise<void>) | null) => void;
+  handleImportDocxNote: (file: File) => Promise<void>;
+  handleDownloadNoteDocx: (noteId: string) => Promise<void>;
+  handleMigrateLegacyNote: (noteId: string) => Promise<void>;
+  handleDownloadNoteBackup: (noteId: string) => Promise<void>;
   handleRenameNote: (noteId: string, newTitle: string) => Promise<void>;
   handleDuplicateNote: (noteId: string) => Promise<void>;
   handleDeleteNote: (noteId: string) => Promise<void>;
   handleFlushNotes: () => Promise<void>;
   handleConvertDocxToNote: (node: FileNode) => Promise<void>;
+  onNoteError: (message: string) => void;
   onSwitchToCodeMode: () => void;
   runState: "idle" | "compiling" | "running"; consoleChunks: ConsoleChunk[];
   exitInfo: { code: number; durationMs: number } | null; stdinPreset: string;
@@ -56,9 +64,11 @@ interface WorkspaceBodyProps {
 export function WorkspaceBody(props: WorkspaceBodyProps) {
   const { activeProject, activeFileNode, activeFilePath, openTabs, dirtyPaths, isDark, leftWidth,
     rightWidth, bottomHeight, consoleDock, consoleCollapsed, wordWrap, mobilePane, sidebarCollapsed,
-    saveState, isAuthenticated, notes, activeNote, noteLoading, noteSearch, noteSaveState,
-    setNoteSearch, resolveNoteTitle, handleSelectNote, handleCreateNote, handleNoteChange,
-    handleRenameNote, handleDuplicateNote, handleDeleteNote, handleFlushNotes, handleConvertDocxToNote, onSwitchToCodeMode,
+    saveState, isAuthenticated, authorName, notes, activeNote, noteLoading, noteSearch, noteSaveState,
+    setNoteSearch, resolveNoteTitle, handleSelectNote, handleCreateNote, handleSaveNoteDocx,
+    handleNoteDirtyChange, registerNoteSaveTrigger, handleImportDocxNote, handleDownloadNoteDocx,
+    handleMigrateLegacyNote, handleDownloadNoteBackup,
+    handleRenameNote, handleDuplicateNote, handleDeleteNote, handleConvertDocxToNote, onNoteError, onSwitchToCodeMode,
     runState, consoleChunks, exitInfo, stdinPreset, runTarget, fontSize, setActiveFilePath,
     setWordWrap, setConsoleCollapsed, setConsoleDock, setStdinPreset, handleSelectFile,
     handleCreateNode, handleBulkUpload, handleRenameNode, handleDeleteNode, handleSetEntryFile,
@@ -98,6 +108,8 @@ export function WorkspaceBody(props: WorkspaceBodyProps) {
                 onRenameNote={handleRenameNote}
                 onDuplicateNote={handleDuplicateNote}
                 onDeleteNote={handleDeleteNote}
+                onDownloadNoteDocx={handleDownloadNoteDocx}
+                onImportDocxNote={handleImportDocxNote}
                 isDark={isDark}
               />
             </div>
@@ -149,8 +161,8 @@ export function WorkspaceBody(props: WorkspaceBodyProps) {
                   }`}
                 >
                   {isNoteTab ? (
-                    <span className="inline-flex h-4 w-4 items-center justify-center rounded bg-indigo-600 text-[9px] font-bold text-white shrink-0">
-                      N
+                    <span className="inline-flex h-4 w-4 items-center justify-center rounded bg-blue-600 text-[9px] font-bold text-white shrink-0">
+                      W
                     </span>
                   ) : isDocxPath(tabPath) ? (
                     <span className="inline-flex h-4 w-4 items-center justify-center rounded bg-blue-600 text-[9px] font-bold text-white shrink-0">
@@ -212,24 +224,31 @@ export function WorkspaceBody(props: WorkspaceBodyProps) {
             </div>
           </div>
 
-          {/* Monaco Code Area / BlockNote Notes Editor / Legacy DOCX Card */}
+          {/* Monaco Code Area / Rebodocs Document Editor / Legacy DOCX Card */}
           <div className="flex-1 min-h-0">
             {isNoteTabPath(activeFilePath) ? (
               noteLoading && !activeNote ? (
                 <div className="flex h-full items-center justify-center text-sm text-muted-foreground">
-                  Loading note...
+                  Loading document...
                 </div>
               ) : activeNote ? (
-                <NotesEditor
+                <RebodocsNotesEditor
                   note={activeNote}
-                  saveState={noteSaveState}
+                  authorName={authorName}
+                  isDark={isDark}
                   isGuest={!isAuthenticated}
-                  onChange={handleNoteChange}
-                  onManualSave={handleFlushNotes}
+                  saveState={noteSaveState}
+                  onSaveDocx={handleSaveNoteDocx}
+                  onDirtyChange={handleNoteDirtyChange}
+                  onRegisterSaveTrigger={registerNoteSaveTrigger}
+                  onDownloadDocx={handleDownloadNoteDocx}
+                  onMigrateLegacyNote={handleMigrateLegacyNote}
+                  onDownloadBackup={handleDownloadNoteBackup}
+                  onError={onNoteError}
                 />
               ) : (
                 <div className="flex h-full items-center justify-center text-sm text-muted-foreground">
-                  Note not found or still loading.
+                  Document not found or still loading.
                 </div>
               )
             ) : activeFileNode ? (

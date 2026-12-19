@@ -1587,106 +1587,166 @@ def run_all_tests():
 
         print("[PASS] Microsoft Word (.docx) creation, binary upload/download, ZIP export, validation, compiler exclusion, RBAC & admin preview")
 
-        # 9c. Structured Programming Notes (BlockNote JSON in storage, search, rename, duplicate, delete, cross-user 404, non-destructive DOCX conversion)
-        sample_blocks = [
-            {"type": "heading", "props": {"level": 1}, "content": [{"type": "text", "text": "Java Collections", "styles": {}}], "children": []},
-            {"type": "paragraph", "content": [{"type": "text", "text": "ArrayList vs LinkedList notes", "styles": {"bold": True}}], "children": []},
+        # 9c. Rebodocs DOCX Notes (binary S3 storage, save/download, import, search, rename, duplicate, delete, cross-user 404, non-destructive BlockNote->DOCX migration)
+        # Guests cannot access cloud Notes API
+        assert anon.get(f"/api/projects/{java_proj['id']}/notes").status_code == 401
+
+        # Create native blank DOCX note
+        r_dn_create = client_a.post(
+            f"/api/projects/{java_proj['id']}/notes",
+            headers=csrf_headers(client_a),
+            json={"title": "Java Basics", "format": "docx"},
+        )
+        assert r_dn_create.status_code == 201, r_dn_create.text
+        dn = r_dn_create.json()
+        assert dn["format"] == "docx" and dn["filename"] == "Java Basics.docx"
+        assert "object_key" not in dn and "backup_object_key" not in dn
+        assert dn["content_sha256"] and dn["content_size_bytes"] > 0
+
+        # Save rich binary DOCX via PUT /content (Rebodocs onSave path)
+        r_dn_save = client_a.put(
+            f"/api/projects/{java_proj['id']}/notes/{dn['id']}/content",
+            headers=csrf_headers(client_a),
+            data={"title": "Java Basics"},
+            files={"file": ("Java Basics.docx", rich_bytes, "application/vnd.openxmlformats-officedocument.wordprocessingml.document")},
+        )
+        assert r_dn_save.status_code == 200, r_dn_save.text
+        saved_dn = r_dn_save.json()
+        assert saved_dn["content_size_bytes"] == len(rich_bytes)
+
+        # Download raw binary DOCX and verify with python-docx
+        r_dn_dl = client_a.get(f"/api/projects/{java_proj['id']}/notes/{dn['id']}/download")
+        assert r_dn_dl.status_code == 200 and r_dn_dl.content[:2] == b"PK"
+        parsed_dn = _DocxDocument(_io.BytesIO(r_dn_dl.content))
+        assert any("Project Specification" in p.text for p in parsed_dn.paragraphs)
+        assert len(parsed_dn.tables) == 1 and parsed_dn.tables[0].cell(1, 0).text == "Compiler"
+
+        # Import DOCX directly into Notes workspace
+        r_dn_imp = client_a.post(
+            f"/api/projects/{java_proj['id']}/notes/import-docx-file",
+            headers=csrf_headers(client_a),
+            files={"file": ("Collections.docx", rich_bytes, "application/vnd.openxmlformats-officedocument.wordprocessingml.document")},
+        )
+        assert r_dn_imp.status_code == 201 and r_dn_imp.json()["filename"] == "Collections.docx"
+        imp_id = r_dn_imp.json()["id"]
+
+        # Reject .doc/.docm/corrupt upload into Notes
+        assert client_a.post(
+            f"/api/projects/{java_proj['id']}/notes/import-docx-file",
+            headers=csrf_headers(client_a),
+            files={"file": ("bad.doc", rich_bytes, "application/octet-stream")},
+        ).status_code == 400
+        assert client_a.put(
+            f"/api/projects/{java_proj['id']}/notes/{dn['id']}/content",
+            headers=csrf_headers(client_a),
+            files={"file": ("bad.docx", b"not a real docx", "application/octet-stream")},
+        ).status_code == 400
+
+        # Search + Rename (object_key stays immutable!) + Duplicate
+        with SessionLocal() as db:
+            orig_dn_key = db.query(Note).filter(Note.id == dn["id"]).first().object_key
+            assert orig_dn_key.endswith(f"/notes/{dn['id']}.docx")
+        assert len(client_a.get(f"/api/projects/{java_proj['id']}/notes?q=Basics").json()) == 1
+        assert len(client_a.get(f"/api/projects/{java_proj['id']}/notes?q=NoMatchHere").json()) == 0
+        r_dn_ren = client_a.patch(
+            f"/api/projects/{java_proj['id']}/notes/{dn['id']}",
+            headers=csrf_headers(client_a),
+            json={"title": "OOP Concepts"},
+        )
+        assert r_dn_ren.status_code == 200 and r_dn_ren.json()["filename"] == "OOP Concepts.docx"
+        with SessionLocal() as db:
+            assert db.query(Note).filter(Note.id == dn["id"]).first().object_key == orig_dn_key
+
+        r_dn_dup = client_a.post(
+            f"/api/projects/{java_proj['id']}/notes/{dn['id']}/duplicate",
+            headers=csrf_headers(client_a),
+        )
+        assert r_dn_dup.status_code == 201 and r_dn_dup.json()["format"] == "docx"
+        dup_id = r_dn_dup.json()["id"]
+
+        # Cross-user ownership isolation on DOCX notes (404)
+        assert client_b.get(f"/api/projects/{java_proj['id']}/notes").status_code == 404
+        assert client_b.get(f"/api/projects/{java_proj['id']}/notes/{dn['id']}/download").status_code == 404
+        assert client_b.put(
+            f"/api/projects/{java_proj['id']}/notes/{dn['id']}/content",
+            headers=csrf_headers(client_b),
+            files={"file": ("hack.docx", rich_bytes, "application/octet-stream")},
+        ).status_code == 404
+        assert client_b.delete(
+            f"/api/projects/{java_proj['id']}/notes/{dn['id']}",
+            headers=csrf_headers(client_b),
+        ).status_code == 404
+
+        # Legacy BlockNote JSON non-destructive migration -> DOCX (keeps JSON backup downloadable!)
+        legacy_blocks = [
+            {"type": "heading", "props": {"level": 1}, "content": [{"type": "text", "text": "Legacy Heading", "styles": {}}], "children": []},
+            {"type": "paragraph", "content": [{"type": "text", "text": "Preserved paragraph text.", "styles": {"bold": True}}], "children": []},
+            {"type": "checkListItem", "props": {"checked": True}, "content": [{"type": "text", "text": "Completed checklist item", "styles": {}}], "children": []},
             {
                 "type": "table",
                 "content": {
                     "type": "tableContent",
                     "rows": [
-                        {"cells": [[{"type": "text", "text": "Structure", "styles": {}}], [{"type": "text", "text": "Lookup", "styles": {}}]]},
-                        {"cells": [[{"type": "text", "text": "ArrayList", "styles": {}}], [{"type": "text", "text": "O(1)", "styles": {}}]]},
+                        {"cells": [[{"type": "text", "text": "ColA", "styles": {}}], [{"type": "text", "text": "ColB", "styles": {}}]]},
+                        {"cells": [[{"type": "text", "text": "Val1", "styles": {}}], [{"type": "text", "text": "Val2", "styles": {}}]]},
                     ],
                 },
                 "children": [],
             },
-            {"type": "codeBlock", "props": {"language": "java"}, "content": [{"type": "text", "text": "List<String> list = new ArrayList<>();", "styles": {}}], "children": []},
+            {"type": "codeBlock", "props": {"language": "java"}, "content": [{"type": "text", "text": "int x = 42;", "styles": {}}], "children": []},
         ]
-        # Guests cannot access cloud Notes API
-        assert anon.get(f"/api/projects/{java_proj['id']}/notes").status_code == 401
-
-        r_n_create = client_a.post(
+        r_leg_create = client_a.post(
             f"/api/projects/{java_proj['id']}/notes",
             headers=csrf_headers(client_a),
-            json={"title": "Java Basics", "content": sample_blocks},
+            json={"title": "Old BlockNote Note", "format": "blocknote", "content": legacy_blocks},
         )
-        assert r_n_create.status_code == 201, r_n_create.text
-        n_doc = r_n_create.json()
-        assert n_doc["title"] == "Java Basics"
-        assert "object_key" not in n_doc
-        assert n_doc["content_sha256"] and n_doc["content_size_bytes"] > 0
-        assert len(n_doc["content"]) == 4
+        assert r_leg_create.status_code == 201 and r_leg_create.json()["format"] == "blocknote"
+        leg_id = r_leg_create.json()["id"]
 
-        # Verify SQLite metadata + real JSON stored in storage backend under users/{uid}/projects/{pid}/notes/{nid}.json
-        with SessionLocal() as db:
-            db_note = db.query(Note).filter(Note.id == n_doc["id"]).first()
-            assert db_note is not None and db_note.object_key and db_note.object_key.endswith(f"/notes/{n_doc['id']}.json")
-            orig_note_key = db_note.object_key
-            raw_note_bytes = storage.get_bytes(orig_note_key)
-            assert b"Java Collections" in raw_note_bytes and b"ArrayList" in raw_note_bytes
-
-        # Search + Rename (object_key stays immutable!) + Content update
-        r_n_search = client_a.get(f"/api/projects/{java_proj['id']}/notes?q=Basics")
-        assert r_n_search.status_code == 200 and len(r_n_search.json()) == 1
-        assert "object_key" not in r_n_search.json()[0]
-        assert len(client_a.get(f"/api/projects/{java_proj['id']}/notes?q=NonExistent").json()) == 0
-
-        r_n_ren = client_a.patch(
-            f"/api/projects/{java_proj['id']}/notes/{n_doc['id']}",
-            headers=csrf_headers(client_a),
-            json={"title": "OOP Concepts"},
-        )
-        assert r_n_ren.status_code == 200 and r_n_ren.json()["title"] == "OOP Concepts"
-        with SessionLocal() as db:
-            assert db.query(Note).filter(Note.id == n_doc["id"]).first().object_key == orig_note_key
-
-        # Duplicate Note
-        r_n_dup = client_a.post(
-            f"/api/projects/{java_proj['id']}/notes/{n_doc['id']}/duplicate",
+        r_mig = client_a.post(
+            f"/api/projects/{java_proj['id']}/notes/{leg_id}/migrate-to-docx",
             headers=csrf_headers(client_a),
         )
-        assert r_n_dup.status_code == 201 and r_n_dup.json()["title"] == "OOP Concepts (Copy)"
-        dup_id = r_n_dup.json()["id"]
-        assert dup_id != n_doc["id"]
+        assert r_mig.status_code == 200, r_mig.text
+        mig_doc = r_mig.json()
+        assert mig_doc["format"] == "docx" and mig_doc["has_backup"] is True
+        assert "backup_object_key" not in mig_doc
 
-        # Cross-user ownership isolation (User B gets 404)
-        assert client_b.get(f"/api/projects/{java_proj['id']}/notes").status_code == 404
-        assert client_b.get(f"/api/projects/{java_proj['id']}/notes/{n_doc['id']}").status_code == 404
-        assert client_b.patch(
-            f"/api/projects/{java_proj['id']}/notes/{n_doc['id']}",
-            headers=csrf_headers(client_b),
-            json={"title": "Hacked"},
-        ).status_code == 404
-        assert client_b.delete(
-            f"/api/projects/{java_proj['id']}/notes/{n_doc['id']}",
-            headers=csrf_headers(client_b),
-        ).status_code == 404
+        # Verify migrated DOCX parses with python-docx containing all converted content
+        r_mig_dl = client_a.get(f"/api/projects/{java_proj['id']}/notes/{leg_id}/download")
+        assert r_mig_dl.status_code == 200
+        parsed_mig = _DocxDocument(_io.BytesIO(r_mig_dl.content))
+        all_mig_text = "\n".join(p.text for p in parsed_mig.paragraphs)
+        assert "Legacy Heading" in all_mig_text
+        assert "Preserved paragraph text." in all_mig_text
+        assert "Completed checklist item" in all_mig_text
+        assert "int x = 42;" in all_mig_text
+        assert len(parsed_mig.tables) == 1 and parsed_mig.tables[0].cell(1, 0).text == "Val1"
 
-        # Non-destructive legacy .docx -> BlockNote Note conversion
+        # Original BlockNote JSON backup remains untouched & downloadable
+        r_bak = client_a.get(f"/api/projects/{java_proj['id']}/notes/{leg_id}/backup")
+        assert r_bak.status_code == 200 and b"Legacy Heading" in r_bak.content and b"int x = 42;" in r_bak.content
+
+        # Delete migrated note removes BOTH .docx and backup .json from storage
+        with SessionLocal() as db:
+            leg_row = db.query(Note).filter(Note.id == leg_id).first()
+            leg_docx_key, leg_bak_key = leg_row.object_key, leg_row.backup_object_key
+        assert client_a.delete(f"/api/projects/{java_proj['id']}/notes/{leg_id}", headers=csrf_headers(client_a)).status_code == 204
+        assert not storage.exists(leg_docx_key) and not storage.exists(leg_bak_key)
+
+        # Clean up extra test notes
+        assert client_a.delete(f"/api/projects/{java_proj['id']}/notes/{dup_id}", headers=csrf_headers(client_a)).status_code == 204
+        assert client_a.delete(f"/api/projects/{java_proj['id']}/notes/{imp_id}", headers=csrf_headers(client_a)).status_code == 204
+
+        # Non-destructive copy of legacy .docx FileNode into Notes workspace
         r_conv = client_a.post(
             f"/api/projects/{java_proj['id']}/notes/import-docx/{spec_node['id']}",
             headers=csrf_headers(client_a),
         )
-        assert r_conv.status_code == 201, r_conv.text
-        conv_note = r_conv.json()
-        assert conv_note["title"] == "Spec"
-        conv_text = str(conv_note["content"])
-        assert "Project Specification" in conv_text and "Compiler" in conv_text
-        # Original .docx remains completely intact and downloadable!
+        assert r_conv.status_code == 201 and r_conv.json()["format"] == "docx"
         assert client_a.get(f"/api/projects/{java_proj['id']}/nodes/{spec_node['id']}/download").status_code == 200
 
-        # Delete duplicated note removes both SQLite row and storage object
-        with SessionLocal() as db:
-            dup_key = db.query(Note).filter(Note.id == dup_id).first().object_key
-        assert client_a.delete(
-            f"/api/projects/{java_proj['id']}/notes/{dup_id}",
-            headers=csrf_headers(client_a),
-        ).status_code == 204
-        assert not storage.exists(dup_key)
-
-        print("[PASS] Programming Notes (BlockNote JSON in storage, search, rename, duplicate, delete, cross-user 404, non-destructive DOCX conversion)")
+        print("[PASS] Rebodocs DOCX Notes (binary S3 storage, save/download, import, search, rename, duplicate, delete, cross-user 404, non-destructive BlockNote->DOCX migration)")
 
         # 10. Account deletion & user prefix purge
         with SessionLocal() as db:

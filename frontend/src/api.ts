@@ -336,13 +336,13 @@ export const api = {
     return res.blob();
   },
 
-  // Structured Programming Notes (BlockNote JSON stored in S3 / local storage)
+  // Documents & Notes (Rebodocs DOCX stored in private S3 / local storage + legacy BlockNote migration)
   listNotes: (projectId: string, q?: string) => {
     const suffix = q && q.trim() ? `?q=${encodeURIComponent(q.trim())}` : "";
     return request<NoteSummary[]>(`/api/projects/${projectId}/notes${suffix}`);
   },
 
-  createNote: (projectId: string, payload: { title: string; content?: NoteBlock[] }) =>
+  createNote: (projectId: string, payload: { title: string; format?: "docx" | "blocknote"; content?: NoteBlock[] }) =>
     request<NoteDocument>(`/api/projects/${projectId}/notes`, {
       method: "POST",
       body: JSON.stringify(payload),
@@ -350,6 +350,68 @@ export const api = {
 
   getNote: (projectId: string, noteId: string) =>
     request<NoteDocument>(`/api/projects/${projectId}/notes/${noteId}`),
+
+  downloadNoteDocxBlob: async (projectId: string, noteId: string): Promise<Blob> => {
+    const res = await fetch(apiUrl(`/api/projects/${projectId}/notes/${noteId}/download`), {
+      method: "GET",
+      credentials: "include",
+    });
+    if (!res.ok) {
+      throw new ApiError("Unable to load Word document from storage.", res.status);
+    }
+    return res.blob();
+  },
+
+  saveNoteDocx: (
+    projectId: string,
+    noteId: string,
+    bytes: Uint8Array,
+    filename: string,
+    title?: string
+  ) => {
+    const copy = new Uint8Array(bytes.byteLength);
+    copy.set(bytes);
+    const blob = new Blob([copy.buffer], {
+      type: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    });
+    const formData = new FormData();
+    formData.append("file", blob, filename || "document.docx");
+    if (title) {
+      formData.append("title", title);
+    }
+    return request<NoteSummary>(`/api/projects/${projectId}/notes/${noteId}/content`, {
+      method: "PUT",
+      body: formData,
+    });
+  },
+
+  importDocxNoteFile: (projectId: string, file: File, title?: string) => {
+    const formData = new FormData();
+    formData.append("file", file);
+    if (title) {
+      formData.append("title", title);
+    }
+    return request<NoteSummary>(`/api/projects/${projectId}/notes/import-docx-file`, {
+      method: "POST",
+      body: formData,
+    });
+  },
+
+  migrateNoteToDocx: (projectId: string, noteId: string) =>
+    request<NoteDocument>(`/api/projects/${projectId}/notes/${noteId}/migrate-to-docx`, {
+      method: "POST",
+    }),
+
+  downloadNoteBackupBlob: async (projectId: string, noteId: string): Promise<Blob> => {
+    const res = await fetch(apiUrl(`/api/projects/${projectId}/notes/${noteId}/backup`), {
+      method: "GET",
+      credentials: "include",
+    });
+    if (!res.ok) {
+      throw new ApiError("Unable to download original note backup.", res.status);
+    }
+    return res.blob();
+  },
 
   updateNote: (
     projectId: string,
@@ -362,7 +424,7 @@ export const api = {
     }),
 
   duplicateNote: (projectId: string, noteId: string) =>
-    request<NoteDocument>(`/api/projects/${projectId}/notes/${noteId}/duplicate`, {
+    request<NoteSummary>(`/api/projects/${projectId}/notes/${noteId}/duplicate`, {
       method: "POST",
     }),
 
@@ -372,7 +434,7 @@ export const api = {
     }),
 
   convertDocxToNote: (projectId: string, nodeId: string) =>
-    request<NoteDocument>(`/api/projects/${projectId}/notes/import-docx/${nodeId}`, {
+    request<NoteSummary>(`/api/projects/${projectId}/notes/import-docx/${nodeId}`, {
       method: "POST",
     }),
 

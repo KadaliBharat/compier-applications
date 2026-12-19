@@ -81,7 +81,7 @@ export function WorkspaceHeader(props: WorkspaceHeaderProps) {
         }`}
       >
         {/* Left: Brand, Sidebar Toggle, Workspace Picker, Language Pill */}
-        <div className="flex min-w-0 flex-1 items-center gap-2">
+        <div className="flex min-w-0 items-center gap-1.5 lg:gap-2">
           <button
             type="button"
             onClick={() => setSidebarCollapsed((c) => !c)}
@@ -104,11 +104,11 @@ export function WorkspaceHeader(props: WorkspaceHeaderProps) {
           </div>
 
           {/* Workspace Picker */}
-          <div ref={projectMenuRef} className="relative min-w-0 shrink">
+          <div ref={projectMenuRef} className="relative min-w-0 max-w-[145px] xl:max-w-[190px] shrink">
             <button
               type="button"
               onClick={() => setProjectMenuOpen((v) => !v)}
-              className={`flex items-center gap-1.5 rounded-xl border px-2 sm:px-2.5 py-1.5 text-xs font-medium transition max-w-[115px] sm:max-w-[145px] xl:max-w-[200px] ${
+              className={`flex w-full min-w-0 items-center gap-1.5 rounded-xl border px-2 sm:px-2.5 py-1.5 text-xs font-medium transition ${
                 isDark
                   ? "border-border/10 bg-card/[0.04] hover:bg-card/[0.08] text-foreground"
                   : "border-border bg-muted hover:bg-muted text-foreground"
@@ -390,14 +390,19 @@ export function WorkspaceHeader(props: WorkspaceHeaderProps) {
                   ? "Unsaved*"
                   : user
                   ? !isNotesMode && lastSavedStr
-                    ? `Saved ${lastSavedStr}`
+                    ? (
+                      <>
+                        <span className="hidden 2xl:inline">Saved {lastSavedStr}</span>
+                        <span className="2xl:hidden">Saved</span>
+                      </>
+                    )
                     : "Saved"
                   : "Saved"}
               </span>
             </button>
           )}
 
-          <div className="hidden xl:flex">
+          <div className="hidden 2xl:flex">
             {user ? (
               <Badge tone="emerald">
                 <Cloud className="h-3 w-3" /> Cloud
@@ -457,7 +462,7 @@ export function WorkspaceHeader(props: WorkspaceHeaderProps) {
                 type="button"
                 onClick={() => { void handleSaveGuestToCloud(); }}
                 title="Import local guest workspaces into your cloud account"
-                className="hidden lg:inline-flex items-center gap-1 rounded-xl border border-border/10 bg-card/[0.03] hover:bg-card/[0.08] px-2.5 py-1.5 text-xs text-foreground transition"
+                className="hidden 2xl:inline-flex items-center gap-1 rounded-xl border border-border/10 bg-card/[0.03] hover:bg-card/[0.08] px-2.5 py-1.5 text-xs text-foreground transition"
               >
                 <CloudUpload className="h-3.5 w-3.5 text-primary" />
                 <span className="hidden xl:inline">Import Guest</span>

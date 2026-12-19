@@ -83,7 +83,14 @@ class Note(Base):
     user_id = Column(String(36), ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
     project_id = Column(String(36), ForeignKey("projects.id", ondelete="CASCADE"), nullable=False, index=True)
     title = Column(String(200), nullable=False, default="Untitled Note")
+    format = Column(String(24), nullable=False, default="docx")  # docx | blocknote
+    mime_type = Column(
+        String(120),
+        nullable=False,
+        default="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    )
     object_key = Column(String(512), nullable=True, index=True)
+    backup_object_key = Column(String(512), nullable=True)
     content_sha256 = Column(String(64), nullable=True)
     content_size_bytes = Column(Integer, nullable=True)
     created_at = Column(DateTime(timezone=True), default=utcnow, nullable=False)

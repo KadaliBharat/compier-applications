@@ -1,10 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { Dispatch, SetStateAction } from "react";
 import { api } from "./api";
-import type { FileNode, NoteBlock, NoteDocument, NoteSummary, Project, User } from "./types";
+import type { FileNode, NoteDocument, NoteSummary, Project, User } from "./types";
+import { DOCX_MIME, dataUriToUint8Array, uint8ArrayToDocxDataUri } from "./utils/legacyDocx";
 
 export const NOTE_TAB_PREFIX = "note:";
-const GUEST_NOTES_STORAGE_KEY = "codz_guest_notes_v1";
+const GUEST_DOCX_NOTES_KEY = "codz_guest_docx_notes_v1";
+const LEGACY_GUEST_JSON_NOTES_KEY = "codz_guest_notes_v1";
 
 export function isNoteTabPath(path: string | null | undefined): boolean {
   return Boolean(path && path.startsWith(NOTE_TAB_PREFIX));
@@ -18,49 +20,103 @@ export function noteTabPath(noteId: string): string {
   return `${NOTE_TAB_PREFIX}${noteId}`;
 }
 
-interface PendingNoteSave {
-  projectId: string;
-  noteId: string;
-  title?: string;
-  content?: NoteBlock[];
+function makeDocxFilename(title: string): string {
+  const safe = (title || "Document").trim().replace(/[<>:"/\\|?*]+/g, "_");
+  return safe.toLowerCase().endsWith(".docx") ? safe : `${safe}.docx`;
 }
 
-type GuestNotesMap = Record<string, NoteDocument[]>;
+function stripDocxExt(raw: string): string {
+  const cleaned = (raw || "").trim();
+  return cleaned.toLowerCase().endsWith(".docx") ? cleaned.slice(0, -5).trim() : cleaned;
+}
 
-function loadGuestNotesMap(): GuestNotesMap {
+interface GuestStoredDocxNote {
+  id: string;
+  project_id: string;
+  title: string;
+  format: "docx" | "blocknote";
+  docx_data_uri?: string;
+  content?: Array<Record<string, unknown>>;
+  created_at: string;
+  updated_at: string;
+}
+
+type GuestDocxNotesMap = Record<string, GuestStoredDocxNote[]>;
+
+function loadGuestNotesMap(): GuestDocxNotesMap {
   try {
-    const raw = localStorage.getItem(GUEST_NOTES_STORAGE_KEY);
-    if (!raw) return {};
-    const parsed = JSON.parse(raw);
-    return parsed && typeof parsed === "object" ? (parsed as GuestNotesMap) : {};
+    const raw = localStorage.getItem(GUEST_DOCX_NOTES_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed === "object") return parsed as GuestDocxNotesMap;
+    }
+    // Preserve any legacy guest BlockNote JSON notes without deleting them!
+    const legacyRaw = localStorage.getItem(LEGACY_GUEST_JSON_NOTES_KEY);
+    if (legacyRaw) {
+      const legacyParsed = JSON.parse(legacyRaw) as Record<string, Array<{ id: string; project_id: string; title: string; content?: Array<Record<string, unknown>>; created_at?: string; updated_at?: string }>>;
+      const migrated: GuestDocxNotesMap = {};
+      for (const [pid, items] of Object.entries(legacyParsed || {})) {
+        migrated[pid] = (items || []).map((it) => ({
+          id: it.id,
+          project_id: it.project_id || pid,
+          title: it.title || "Untitled Note",
+          format: "blocknote",
+          content: it.content || [],
+          created_at: it.created_at || new Date().toISOString(),
+          updated_at: it.updated_at || new Date().toISOString(),
+        }));
+      }
+      return migrated;
+    }
+    return {};
   } catch {
     return {};
   }
 }
 
-function saveGuestNotesMap(map: GuestNotesMap): void {
+function saveGuestNotesMap(map: GuestDocxNotesMap): void {
   try {
-    localStorage.setItem(GUEST_NOTES_STORAGE_KEY, JSON.stringify(map));
+    localStorage.setItem(GUEST_DOCX_NOTES_KEY, JSON.stringify(map));
   } catch {
     // ignore storage quota errors gracefully
   }
 }
 
-function defaultBlocksForTitle(): NoteBlock[] {
-  return [{ type: "paragraph", content: [] }];
+function guestItemToSummary(item: GuestStoredDocxNote): NoteSummary {
+  const isDocx = item.format !== "blocknote";
+  return {
+    id: item.id,
+    project_id: item.project_id,
+    title: item.title,
+    filename: isDocx ? makeDocxFilename(item.title) : `${item.title}.json`,
+    format: item.format || "docx",
+    mime_type: isDocx ? DOCX_MIME : "application/json; charset=utf-8",
+    has_backup: item.format === "blocknote",
+    content_size_bytes: item.docx_data_uri ? item.docx_data_uri.length : 0,
+    created_at: item.created_at,
+    updated_at: item.updated_at,
+  };
 }
 
-function toSummary(doc: NoteDocument): NoteSummary {
+function guestItemToDoc(item: GuestStoredDocxNote): NoteDocument {
+  const summary = guestItemToSummary(item);
   return {
-    id: doc.id,
-    user_id: doc.user_id,
-    project_id: doc.project_id,
-    title: doc.title,
-    content_sha256: doc.content_sha256,
-    content_size_bytes: doc.content_size_bytes,
-    created_at: doc.created_at,
-    updated_at: doc.updated_at,
+    ...summary,
+    content: item.content || [],
+    docxBytes:
+      item.format !== "blocknote" && item.docx_data_uri
+        ? dataUriToUint8Array(item.docx_data_uri)
+        : undefined,
   };
+}
+
+function triggerBlobDownload(blob: Blob, filename: string) {
+  const url = URL.createObjectURL(blob);
+  const anchor = document.createElement("a");
+  anchor.href = url;
+  anchor.download = filename;
+  anchor.click();
+  URL.revokeObjectURL(url);
 }
 
 interface UseProjectNotesOptions {
@@ -88,26 +144,27 @@ export function useProjectNotes({
   const [noteSaveState, setNoteSaveState] = useState<"saved" | "saving" | "unsaved" | "error">("saved");
   const [noteLoading, setNoteLoading] = useState(false);
 
-  const pendingSavesRef = useRef<Map<string, PendingNoteSave>>(new Map());
-  const timersRef = useRef<Map<string, number>>(new Map());
+  const dirtyNoteIdsRef = useRef<Set<string>>(new Set());
+  const activeSaveTriggerRef = useRef<(() => Promise<void>) | null>(null);
   const activeProjectId = activeProject?.id;
-
   const activeNoteId = isNoteTabPath(activeFilePath) ? extractNoteId(activeFilePath!) : null;
 
-  // Load notes whenever active project or auth user changes
+  const isGuestMode = !user || !activeProjectId || activeProjectId.startsWith("guest-");
+
+  // Load note list whenever active project or user changes
   useEffect(() => {
     if (!activeProjectId) {
       setNotes([]);
       return;
     }
     let cancelled = false;
-    if (!user || activeProjectId.startsWith("guest-")) {
+    if (isGuestMode) {
       const map = loadGuestNotesMap();
       const guestList = map[activeProjectId] || [];
-      setNotes(guestList.map(toSummary));
+      setNotes(guestList.map(guestItemToSummary));
       setNoteDocsCache((prev) => {
         const next = { ...prev };
-        for (const doc of guestList) next[doc.id] = doc;
+        for (const item of guestList) next[item.id] = guestItemToDoc(item);
         return next;
       });
       return;
@@ -123,19 +180,24 @@ export function useProjectNotes({
     return () => {
       cancelled = true;
     };
-  }, [activeProjectId, user]);
+  }, [activeProjectId, isGuestMode]);
 
-  // Fetch full NoteDocument JSON when a note tab is opened
+  // Fetch full note metadata + binary DOCX bytes when opening a note tab
   useEffect(() => {
     if (!activeProjectId || !activeNoteId) return;
-    if (noteDocsCache[activeNoteId] && noteDocsCache[activeNoteId].project_id === activeProjectId) {
+    const cached = noteDocsCache[activeNoteId];
+    if (
+      cached &&
+      cached.project_id === activeProjectId &&
+      (cached.format === "blocknote" || cached.docxBytes !== undefined)
+    ) {
       return;
     }
-    if (!user || activeProjectId.startsWith("guest-")) {
+    if (isGuestMode) {
       const map = loadGuestNotesMap();
       const found = (map[activeProjectId] || []).find((n) => n.id === activeNoteId);
       if (found) {
-        setNoteDocsCache((prev) => ({ ...prev, [found.id]: found }));
+        setNoteDocsCache((prev) => ({ ...prev, [found.id]: guestItemToDoc(found) }));
       }
       return;
     }
@@ -143,18 +205,24 @@ export function useProjectNotes({
     setNoteLoading(true);
     void (async () => {
       try {
-        const doc = await api.getNote(activeProjectId, activeNoteId);
+        const detail = await api.getNote(activeProjectId, activeNoteId);
+        let docxBytes: Uint8Array | undefined;
+        if (detail.format !== "blocknote") {
+          const blob = await api.downloadNoteDocxBlob(activeProjectId, activeNoteId);
+          docxBytes = new Uint8Array(await blob.arrayBuffer());
+        }
         if (!cancelled) {
-          setNoteDocsCache((prev) => ({ ...prev, [doc.id]: doc }));
+          const hydrated: NoteDocument = { ...detail, docxBytes };
+          setNoteDocsCache((prev) => ({ ...prev, [hydrated.id]: hydrated }));
           setNotes((prev) =>
-            prev.some((n) => n.id === doc.id)
-              ? prev.map((n) => (n.id === doc.id ? toSummary(doc) : n))
-              : [toSummary(doc), ...prev]
+            prev.some((n) => n.id === hydrated.id)
+              ? prev.map((n) => (n.id === hydrated.id ? detail : n))
+              : [detail, ...prev]
           );
         }
       } catch (err) {
         if (!cancelled) {
-          showToast(err instanceof Error ? err.message : "Could not open note");
+          showToast(err instanceof Error ? err.message : "Could not open document");
         }
       } finally {
         if (!cancelled) setNoteLoading(false);
@@ -163,66 +231,46 @@ export function useProjectNotes({
     return () => {
       cancelled = true;
     };
-  }, [activeProjectId, activeNoteId, noteDocsCache, showToast, user]);
+  }, [activeProjectId, activeNoteId, noteDocsCache, isGuestMode, showToast]);
 
-  const persistPendingEntry = useCallback(
-    async (key: string, entry: PendingNoteSave) => {
-      if (!user) {
-        pendingSavesRef.current.delete(key);
+  const registerSaveTrigger = useCallback((trigger: (() => Promise<void>) | null) => {
+    activeSaveTriggerRef.current = trigger;
+  }, []);
+
+  const handleDirtyChange = useCallback((noteId: string, dirty: boolean) => {
+    if (dirty) {
+      dirtyNoteIdsRef.current.add(noteId);
+      setNoteSaveState("unsaved");
+    } else {
+      dirtyNoteIdsRef.current.delete(noteId);
+      if (dirtyNoteIdsRef.current.size === 0) {
         setNoteSaveState("saved");
-        return;
       }
-      setNoteSaveState("saving");
-      try {
-        const updated = await api.updateNote(entry.projectId, entry.noteId, {
-          ...(entry.title !== undefined ? { title: entry.title } : {}),
-          ...(entry.content !== undefined ? { content: entry.content } : {}),
-        });
-        const current = pendingSavesRef.current.get(key);
-        if (current === entry) {
-          pendingSavesRef.current.delete(key);
-        }
-        setNotes((prev) =>
-          prev.map((n) => (n.id === updated.id ? toSummary(updated) : n))
-        );
-        setNoteDocsCache((prev) => {
-          const existing = prev[updated.id];
-          return {
-            ...prev,
-            [updated.id]: existing
-              ? { ...existing, title: updated.title, updated_at: updated.updated_at, content_size_bytes: updated.content_size_bytes, content_sha256: updated.content_sha256 }
-              : updated,
-          };
-        });
-        if (pendingSavesRef.current.size === 0) {
-          setNoteSaveState("saved");
-        }
-      } catch (err) {
-        setNoteSaveState("error");
-        showToast(err instanceof Error ? `Note save failed: ${err.message}` : "Note save failed.");
-      }
-    },
-    [showToast, user]
-  );
+    }
+  }, []);
 
   const flushPendingNoteSaves = useCallback(async () => {
-    for (const timer of timersRef.current.values()) {
-      window.clearTimeout(timer);
+    const trigger = activeSaveTriggerRef.current;
+    if (trigger) {
+      try {
+        await trigger();
+      } catch {
+        // Error state already surfaced by handleSaveNoteDocx
+      }
     }
-    timersRef.current.clear();
-    const entries = Array.from(pendingSavesRef.current.entries());
-    if (entries.length === 0) return;
-    await Promise.all(entries.map(([k, entry]) => persistPendingEntry(k, entry)));
-  }, [persistPendingEntry]);
+  }, []);
 
   const handleSelectNote = useCallback(
     (noteId: string) => {
       const tab = noteTabPath(noteId);
+      if (activeFilePath !== tab && dirtyNoteIdsRef.current.size > 0) {
+        void flushPendingNoteSaves();
+      }
       setActiveFilePath(tab);
       setOpenTabs((tabs) => (tabs.includes(tab) ? tabs : [...tabs, tab]));
       setMobilePane("editor");
     },
-    [setActiveFilePath, setMobilePane, setOpenTabs]
+    [activeFilePath, flushPendingNoteSaves, setActiveFilePath, setMobilePane, setOpenTabs]
   );
 
   const handleCreateNote = useCallback(
@@ -230,131 +278,284 @@ export function useProjectNotes({
       if (!activeProjectId) return;
       const defaultTitle =
         activeProject?.language === "java" ? "Java Basics" : "Python Basics";
-      const title = (rawTitle || "").trim() || defaultTitle;
-      const starterBlocks = defaultBlocksForTitle();
+      const title = stripDocxExt(rawTitle || "") || defaultTitle;
 
-      if (!user) {
+      if (isGuestMode) {
         const now = new Date().toISOString();
-        const doc: NoteDocument = {
+        const item: GuestStoredDocxNote = {
           id: `gn-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
           project_id: activeProjectId,
           title,
-          content: starterBlocks,
+          format: "docx",
+          docx_data_uri: "",
           created_at: now,
           updated_at: now,
         };
         const map = loadGuestNotesMap();
-        map[activeProjectId] = [doc, ...(map[activeProjectId] || [])];
+        map[activeProjectId] = [item, ...(map[activeProjectId] || [])];
         saveGuestNotesMap(map);
-        setNotes((prev) => [toSummary(doc), ...prev]);
-        setNoteDocsCache((prev) => ({ ...prev, [doc.id]: doc }));
-        handleSelectNote(doc.id);
+        setNotes((prev) => [guestItemToSummary(item), ...prev]);
+        setNoteDocsCache((prev) => ({ ...prev, [item.id]: guestItemToDoc(item) }));
+        handleSelectNote(item.id);
         return;
       }
 
       try {
-        const doc = await api.createNote(activeProjectId, {
-          title,
-          content: starterBlocks,
-        });
-        setNotes((prev) => [toSummary(doc), ...prev]);
-        setNoteDocsCache((prev) => ({ ...prev, [doc.id]: doc }));
-        handleSelectNote(doc.id);
+        const detail = await api.createNote(activeProjectId, { title, format: "docx" });
+        const blob = await api.downloadNoteDocxBlob(activeProjectId, detail.id);
+        const docxBytes = new Uint8Array(await blob.arrayBuffer());
+        const hydrated: NoteDocument = { ...detail, docxBytes };
+        setNotes((prev) => [detail, ...prev]);
+        setNoteDocsCache((prev) => ({ ...prev, [detail.id]: hydrated }));
+        handleSelectNote(detail.id);
+        showToast(`Created "${detail.filename || makeDocxFilename(title)}"`);
       } catch (err) {
-        showToast(err instanceof Error ? err.message : "Could not create note");
+        showToast(err instanceof Error ? err.message : "Could not create document");
       }
     },
-    [activeProject?.language, activeProjectId, handleSelectNote, showToast, user]
+    [activeProject?.language, activeProjectId, handleSelectNote, isGuestMode, showToast]
   );
 
-  const handleNoteChange = useCallback(
-    (noteId: string, patch: { title?: string; content?: NoteBlock[] }) => {
+  const handleSaveNoteDocx = useCallback(
+    async (noteId: string, bytes: Uint8Array, filename: string) => {
       if (!activeProjectId) return;
       const nowIso = new Date().toISOString();
 
-      setNoteDocsCache((prev) => {
-        const existing = prev[noteId];
-        if (!existing) return prev;
-        const updated: NoteDocument = {
-          ...existing,
-          ...(patch.title !== undefined ? { title: patch.title } : {}),
-          ...(patch.content !== undefined ? { content: patch.content } : {}),
-          updated_at: nowIso,
-        };
-        return { ...prev, [noteId]: updated };
-      });
-      if (patch.title !== undefined) {
-        setNotes((prev) =>
-          prev.map((n) => (n.id === noteId ? { ...n, title: patch.title!, updated_at: nowIso } : n))
-        );
-      } else {
-        setNotes((prev) =>
-          prev.map((n) => (n.id === noteId ? { ...n, updated_at: nowIso } : n))
-        );
-      }
-
-      if (!user) {
+      if (isGuestMode) {
+        setNoteSaveState("saving");
+        const dataUri = uint8ArrayToDocxDataUri(bytes);
         const map = loadGuestNotesMap();
         const list = map[activeProjectId] || [];
-        map[activeProjectId] = list.map((doc) =>
-          doc.id === noteId
-            ? {
-                ...doc,
-                ...(patch.title !== undefined ? { title: patch.title } : {}),
-                ...(patch.content !== undefined ? { content: patch.content } : {}),
-                updated_at: nowIso,
-              }
-            : doc
+        map[activeProjectId] = list.map((it) =>
+          it.id === noteId
+            ? { ...it, format: "docx", docx_data_uri: dataUri, updated_at: nowIso }
+            : it
         );
         saveGuestNotesMap(map);
+        setNoteDocsCache((prev) => {
+          const existing = prev[noteId];
+          if (!existing) return prev;
+          return {
+            ...prev,
+            [noteId]: {
+              ...existing,
+              docxBytes: bytes,
+              content_size_bytes: bytes.byteLength,
+              updated_at: nowIso,
+            },
+          };
+        });
+        setNotes((prev) =>
+          prev.map((n) =>
+            n.id === noteId ? { ...n, content_size_bytes: bytes.byteLength, updated_at: nowIso } : n
+          )
+        );
+        dirtyNoteIdsRef.current.delete(noteId);
         setNoteSaveState("saved");
         return;
       }
 
-      const key = `${activeProjectId}::${noteId}`;
-      const existingPending = pendingSavesRef.current.get(key);
-      const nextEntry: PendingNoteSave = {
-        projectId: activeProjectId,
-        noteId,
-        title: patch.title !== undefined ? patch.title : existingPending?.title,
-        content: patch.content !== undefined ? patch.content : existingPending?.content,
-      };
-      pendingSavesRef.current.set(key, nextEntry);
-      setNoteSaveState("unsaved");
-
-      const prevTimer = timersRef.current.get(key);
-      if (prevTimer) window.clearTimeout(prevTimer);
-      const timerId = window.setTimeout(() => {
-        timersRef.current.delete(key);
-        const latest = pendingSavesRef.current.get(key);
-        if (latest) void persistPendingEntry(key, latest);
-      }, 650);
-      timersRef.current.set(key, timerId);
+      setNoteSaveState("saving");
+      try {
+        const cleanTitle = stripDocxExt(filename || "") || undefined;
+        const summary = await api.saveNoteDocx(activeProjectId, noteId, bytes, filename, cleanTitle);
+        setNotes((prev) => prev.map((n) => (n.id === summary.id ? summary : n)));
+        setNoteDocsCache((prev) => {
+          const existing = prev[summary.id];
+          return existing
+            ? {
+                ...prev,
+                [summary.id]: {
+                  ...existing,
+                  ...summary,
+                  docxBytes: bytes,
+                },
+              }
+            : prev;
+        });
+        dirtyNoteIdsRef.current.delete(noteId);
+        setNoteSaveState("saved");
+      } catch (err) {
+        setNoteSaveState("error");
+        const msg = err instanceof Error ? err.message : "Failed to save document to cloud storage.";
+        showToast(msg);
+        throw err;
+      }
     },
-    [activeProjectId, persistPendingEntry, user]
+    [activeProjectId, isGuestMode, showToast]
+  );
+
+  const handleImportDocxNote = useCallback(
+    async (file: File) => {
+      if (!activeProjectId) return;
+      const lower = file.name.toLowerCase();
+      if (lower.endsWith(".doc") || lower.endsWith(".docm")) {
+        showToast("Legacy .doc/.docm files are not supported. Please convert to .docx first.");
+        return;
+      }
+      if (!lower.endsWith(".docx")) {
+        showToast("Please select a .docx Word document.");
+        return;
+      }
+
+      if (isGuestMode) {
+        const bytes = new Uint8Array(await file.arrayBuffer());
+        const now = new Date().toISOString();
+        const item: GuestStoredDocxNote = {
+          id: `gn-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          project_id: activeProjectId,
+          title: stripDocxExt(file.name) || "Imported Document",
+          format: "docx",
+          docx_data_uri: uint8ArrayToDocxDataUri(bytes),
+          created_at: now,
+          updated_at: now,
+        };
+        const map = loadGuestNotesMap();
+        map[activeProjectId] = [item, ...(map[activeProjectId] || [])];
+        saveGuestNotesMap(map);
+        setNotes((prev) => [guestItemToSummary(item), ...prev]);
+        setNoteDocsCache((prev) => ({ ...prev, [item.id]: guestItemToDoc(item) }));
+        handleSelectNote(item.id);
+        showToast(`Imported "${file.name}"`);
+        return;
+      }
+
+      try {
+        const summary = await api.importDocxNoteFile(activeProjectId, file);
+        const blob = await api.downloadNoteDocxBlob(activeProjectId, summary.id);
+        const docxBytes = new Uint8Array(await blob.arrayBuffer());
+        setNotes((prev) => [summary, ...prev]);
+        setNoteDocsCache((prev) => ({
+          ...prev,
+          [summary.id]: { ...summary, content: [], docxBytes },
+        }));
+        handleSelectNote(summary.id);
+        showToast(`Imported "${summary.filename || file.name}"`);
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : "Could not import Word document.");
+      }
+    },
+    [activeProjectId, handleSelectNote, isGuestMode, showToast]
+  );
+
+  const handleDownloadNoteDocx = useCallback(
+    async (noteId: string) => {
+      if (!activeProjectId) return;
+      const summary = noteDocsCache[noteId] || notes.find((n) => n.id === noteId);
+      const filename = summary?.filename || makeDocxFilename(summary?.title || "Document");
+      if (isGuestMode) {
+        if (activeNoteId === noteId && dirtyNoteIdsRef.current.has(noteId)) {
+          await flushPendingNoteSaves();
+        }
+        const doc = noteDocsCache[noteId];
+        if (!doc?.docxBytes || doc.docxBytes.byteLength === 0) {
+          showToast("Save the document first to download its .docx file.");
+          return;
+        }
+        const copy = new Uint8Array(doc.docxBytes.byteLength);
+        copy.set(doc.docxBytes);
+        triggerBlobDownload(new Blob([copy.buffer], { type: DOCX_MIME }), filename);
+        return;
+      }
+      try {
+        if (activeNoteId === noteId && dirtyNoteIdsRef.current.has(noteId)) {
+          await flushPendingNoteSaves();
+        }
+        const blob = await api.downloadNoteDocxBlob(activeProjectId, noteId);
+        triggerBlobDownload(blob, filename);
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : "Could not download document.");
+      }
+    },
+    [activeNoteId, activeProjectId, flushPendingNoteSaves, isGuestMode, noteDocsCache, notes, showToast]
+  );
+
+  const handleMigrateLegacyNote = useCallback(
+    async (noteId: string) => {
+      if (!activeProjectId || isGuestMode) {
+        throw new Error("Sign in to convert legacy BlockNote notes to DOCX on the server.");
+      }
+      const migrated = await api.migrateNoteToDocx(activeProjectId, noteId);
+      const blob = await api.downloadNoteDocxBlob(activeProjectId, noteId);
+      const docxBytes = new Uint8Array(await blob.arrayBuffer());
+      const hydrated: NoteDocument = { ...migrated, docxBytes };
+      setNotes((prev) => prev.map((n) => (n.id === migrated.id ? migrated : n)));
+      setNoteDocsCache((prev) => ({ ...prev, [migrated.id]: hydrated }));
+      showToast(`Converted "${migrated.title}" to DOCX (original JSON backup preserved)`);
+    },
+    [activeProjectId, isGuestMode, showToast]
+  );
+
+  const handleDownloadNoteBackup = useCallback(
+    async (noteId: string) => {
+      if (!activeProjectId) return;
+      const summary = noteDocsCache[noteId] || notes.find((n) => n.id === noteId);
+      const base = (summary?.title || "note").replace(/[<>:"/\\|?*]+/g, "_");
+      if (isGuestMode) {
+        const doc = noteDocsCache[noteId];
+        const json = JSON.stringify(doc?.content || [], null, 2);
+        triggerBlobDownload(new Blob([json], { type: "application/json" }), `${base}.backup.json`);
+        return;
+      }
+      try {
+        const blob = await api.downloadNoteBackupBlob(activeProjectId, noteId);
+        triggerBlobDownload(blob, `${base}.backup.json`);
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : "No backup available for this note.");
+      }
+    },
+    [activeProjectId, isGuestMode, noteDocsCache, notes, showToast]
   );
 
   const handleRenameNote = useCallback(
     async (noteId: string, newTitle: string) => {
-      const cleaned = newTitle.trim();
+      const cleaned = stripDocxExt(newTitle);
       if (!cleaned || !activeProjectId) return;
-      handleNoteChange(noteId, { title: cleaned });
-      if (user) {
-        await flushPendingNoteSaves();
+      const nowIso = new Date().toISOString();
+      if (isGuestMode) {
+        const map = loadGuestNotesMap();
+        map[activeProjectId] = (map[activeProjectId] || []).map((it) =>
+          it.id === noteId ? { ...it, title: cleaned, updated_at: nowIso } : it
+        );
+        saveGuestNotesMap(map);
+        setNotes((prev) =>
+          prev.map((n) =>
+            n.id === noteId
+              ? { ...n, title: cleaned, filename: n.format === "blocknote" ? `${cleaned}.json` : makeDocxFilename(cleaned), updated_at: nowIso }
+              : n
+          )
+        );
+        setNoteDocsCache((prev) =>
+          prev[noteId]
+            ? { ...prev, [noteId]: { ...prev[noteId], title: cleaned, filename: prev[noteId].format === "blocknote" ? `${cleaned}.json` : makeDocxFilename(cleaned), updated_at: nowIso } }
+            : prev
+        );
+        return;
+      }
+      try {
+        const updated = await api.updateNote(activeProjectId, noteId, { title: cleaned });
+        setNotes((prev) => prev.map((n) => (n.id === updated.id ? updated : n)));
+        setNoteDocsCache((prev) =>
+          prev[updated.id]
+            ? { ...prev, [updated.id]: { ...prev[updated.id], ...updated } }
+            : prev
+        );
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : "Could not rename document");
       }
     },
-    [activeProjectId, flushPendingNoteSaves, handleNoteChange, user]
+    [activeProjectId, isGuestMode, showToast]
   );
 
   const handleDuplicateNote = useCallback(
     async (noteId: string) => {
       if (!activeProjectId) return;
-      if (!user) {
+      if (isGuestMode) {
         const map = loadGuestNotesMap();
         const src = (map[activeProjectId] || []).find((n) => n.id === noteId);
         if (!src) return;
         const now = new Date().toISOString();
-        const clone: NoteDocument = {
+        const clone: GuestStoredDocxNote = {
           ...src,
           id: `gn-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
           title: `${src.title} (Copy)`.slice(0, 200),
@@ -363,8 +564,8 @@ export function useProjectNotes({
         };
         map[activeProjectId] = [clone, ...(map[activeProjectId] || [])];
         saveGuestNotesMap(map);
-        setNotes((prev) => [toSummary(clone), ...prev]);
-        setNoteDocsCache((prev) => ({ ...prev, [clone.id]: clone }));
+        setNotes((prev) => [guestItemToSummary(clone), ...prev]);
+        setNoteDocsCache((prev) => ({ ...prev, [clone.id]: guestItemToDoc(clone) }));
         handleSelectNote(clone.id);
         showToast(`Duplicated "${src.title}"`);
         return;
@@ -372,29 +573,28 @@ export function useProjectNotes({
       try {
         await flushPendingNoteSaves();
         const clone = await api.duplicateNote(activeProjectId, noteId);
-        setNotes((prev) => [toSummary(clone), ...prev]);
-        setNoteDocsCache((prev) => ({ ...prev, [clone.id]: clone }));
+        let docxBytes: Uint8Array | undefined;
+        if (clone.format !== "blocknote") {
+          const blob = await api.downloadNoteDocxBlob(activeProjectId, clone.id);
+          docxBytes = new Uint8Array(await blob.arrayBuffer());
+        }
+        setNotes((prev) => [clone, ...prev]);
+        setNoteDocsCache((prev) => ({ ...prev, [clone.id]: { ...clone, content: [], docxBytes } }));
         handleSelectNote(clone.id);
-        showToast(`Duplicated as "${clone.title}"`);
+        showToast(`Duplicated as "${clone.filename || clone.title}"`);
       } catch (err) {
-        showToast(err instanceof Error ? err.message : "Could not duplicate note");
+        showToast(err instanceof Error ? err.message : "Could not duplicate document");
       }
     },
-    [activeProjectId, flushPendingNoteSaves, handleSelectNote, showToast, user]
+    [activeProjectId, flushPendingNoteSaves, handleSelectNote, isGuestMode, showToast]
   );
 
   const handleDeleteNote = useCallback(
     async (noteId: string) => {
       if (!activeProjectId) return;
-      const key = `${activeProjectId}::${noteId}`;
-      const timer = timersRef.current.get(key);
-      if (timer) {
-        window.clearTimeout(timer);
-        timersRef.current.delete(key);
-      }
-      pendingSavesRef.current.delete(key);
+      dirtyNoteIdsRef.current.delete(noteId);
 
-      if (!user) {
+      if (isGuestMode) {
         const map = loadGuestNotesMap();
         map[activeProjectId] = (map[activeProjectId] || []).filter((n) => n.id !== noteId);
         saveGuestNotesMap(map);
@@ -402,7 +602,7 @@ export function useProjectNotes({
         try {
           await api.deleteNote(activeProjectId, noteId);
         } catch (err) {
-          showToast(err instanceof Error ? err.message : "Could not delete note");
+          showToast(err instanceof Error ? err.message : "Could not delete document");
           return;
         }
       }
@@ -418,34 +618,41 @@ export function useProjectNotes({
       if (activeFilePath === tab) {
         setActiveFilePath(null);
       }
-      showToast("Note deleted");
+      showToast("Document deleted");
     },
-    [activeFilePath, activeProjectId, setActiveFilePath, setOpenTabs, showToast, user]
+    [activeFilePath, activeProjectId, isGuestMode, setActiveFilePath, setOpenTabs, showToast]
   );
 
   const handleConvertDocxToNote = useCallback(
     async (fileNode: FileNode) => {
-      if (!activeProjectId || !user) return;
-      const doc = await api.convertDocxToNote(activeProjectId, fileNode.id);
-      setNotes((prev) => [toSummary(doc), ...prev]);
-      setNoteDocsCache((prev) => ({ ...prev, [doc.id]: doc }));
-      handleSelectNote(doc.id);
-      showToast(`Converted "${fileNode.name}" to Note "${doc.title}"`);
+      if (!activeProjectId || isGuestMode) return;
+      const summary = await api.convertDocxToNote(activeProjectId, fileNode.id);
+      const blob = await api.downloadNoteDocxBlob(activeProjectId, summary.id);
+      const docxBytes = new Uint8Array(await blob.arrayBuffer());
+      setNotes((prev) => [summary, ...prev]);
+      setNoteDocsCache((prev) => ({
+        ...prev,
+        [summary.id]: { ...summary, content: [], docxBytes },
+      }));
+      handleSelectNote(summary.id);
+      showToast(`Opened "${fileNode.name}" in Rebodocs Notes`);
     },
-    [activeProjectId, handleSelectNote, showToast, user]
+    [activeProjectId, handleSelectNote, isGuestMode, showToast]
   );
 
   const filteredNotes = useMemo(() => {
     const q = noteSearch.trim().toLowerCase();
     if (!q) return notes;
-    return notes.filter((n) => n.title.toLowerCase().includes(q));
+    return notes.filter((n) => (n.filename || n.title).toLowerCase().includes(q));
   }, [notes, noteSearch]);
 
   const activeNote = activeNoteId ? noteDocsCache[activeNoteId] || null : null;
 
   const resolveNoteTitle = useCallback(
     (noteId: string) => {
-      return noteDocsCache[noteId]?.title || notes.find((n) => n.id === noteId)?.title || "Note";
+      const target = noteDocsCache[noteId] || notes.find((n) => n.id === noteId);
+      if (!target) return "Document";
+      return target.filename || (target.format === "blocknote" ? target.title : makeDocxFilename(target.title));
     },
     [noteDocsCache, notes]
   );
@@ -459,10 +666,16 @@ export function useProjectNotes({
     noteSearch,
     noteSaveState,
     setNoteSearch,
+    registerSaveTrigger,
+    handleDirtyChange,
     flushPendingNoteSaves,
     handleSelectNote,
     handleCreateNote,
-    handleNoteChange,
+    handleSaveNoteDocx,
+    handleImportDocxNote,
+    handleDownloadNoteDocx,
+    handleMigrateLegacyNote,
+    handleDownloadNoteBackup,
     handleRenameNote,
     handleDuplicateNote,
     handleDeleteNote,

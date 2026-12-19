@@ -438,6 +438,7 @@ class AdminSecurityActionResponse(BaseModel):
 
 class CreateNoteRequest(BaseModel):
     title: str = Field(default="Untitled Note", min_length=1, max_length=200)
+    format: Literal["docx", "blocknote"] = "docx"
     content: Optional[list[dict]] = None
 
 
@@ -451,6 +452,10 @@ class NoteSummaryOut(BaseModel):
     user_id: str
     project_id: str
     title: str
+    filename: str = ""
+    format: Literal["docx", "blocknote"] = "docx"
+    mime_type: Optional[str] = None
+    has_backup: bool = False
     content_sha256: Optional[str] = None
     content_size_bytes: Optional[int] = None
     created_at: datetime
@@ -461,3 +466,4 @@ class NoteSummaryOut(BaseModel):
 
 class NoteDetailOut(NoteSummaryOut):
     content: list[dict] = Field(default_factory=list)
+    migration_warnings: list[str] = Field(default_factory=list)

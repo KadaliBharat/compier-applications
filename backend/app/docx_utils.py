@@ -240,3 +240,176 @@ def docx_bytes_to_blocknote_blocks(raw_bytes: bytes) -> list[dict]:
     if not blocks:
         blocks.append({"type": "paragraph", "content": [], "children": []})
     return blocks
+
+
+def _append_blocknote_inlines(paragraph, content) -> None:
+    if isinstance(content, str):
+        if content:
+            paragraph.add_run(content)
+        return
+    if not isinstance(content, list):
+        return
+    for item in content:
+        if not isinstance(item, dict):
+            continue
+        item_type = item.get("type")
+        if item_type == "link":
+            link_text_items = item.get("content") or []
+            _append_blocknote_inlines(paragraph, link_text_items)
+            href = (item.get("href") or "").strip()
+            if href:
+                r = paragraph.add_run(f" ({href})")
+                r.italic = True
+            continue
+        text = str(item.get("text") or "")
+        if not text:
+            continue
+        styles = item.get("styles") if isinstance(item.get("styles"), dict) else {}
+        run = paragraph.add_run(text)
+        if styles.get("bold"):
+            run.bold = True
+        if styles.get("italic"):
+            run.italic = True
+        if styles.get("underline"):
+            run.underline = True
+        if styles.get("strike"):
+            run.font.strike = True
+        if styles.get("code"):
+            run.font.name = "Consolas"
+
+
+def _flatten_inline_plain_text(content) -> str:
+    if isinstance(content, str):
+        return content
+    if not isinstance(content, list):
+        return ""
+    parts: list[str] = []
+    for item in content:
+        if isinstance(item, dict):
+            if item.get("type") == "link":
+                parts.append(_flatten_inline_plain_text(item.get("content")))
+            else:
+                parts.append(str(item.get("text") or ""))
+    return "".join(parts)
+
+
+def blocknote_blocks_to_docx_bytes(title: str, blocks: list[dict]) -> tuple[bytes, list[str]]:
+    """Convert BlockNote Structured JSON blocks into a genuine .docx document non-destructively.
+
+    Returns ``(docx_bytes, warnings)`` so callers can inform users if any unsupported
+    media or custom blocks could not be migrated verbatim.
+    """
+    from docx.shared import Pt, RGBColor
+    from docx.oxml import OxmlElement
+    from docx.oxml.ns import qn
+
+    def _shade_paragraph(paragraph, hex_fill: str) -> None:
+        pPr = paragraph._p.get_or_add_pPr()
+        shd = OxmlElement("w:shd")
+        shd.set(qn("w:val"), "clear")
+        shd.set(qn("w:color"), "auto")
+        shd.set(qn("w:fill"), hex_fill)
+        pPr.append(shd)
+
+    def _walk_blocks(doc, block_list: list[dict], warnings: list[str], depth: int = 0) -> None:
+        for block in block_list or []:
+            if not isinstance(block, dict):
+                continue
+            btype = str(block.get("type") or "paragraph")
+            props = block.get("props") if isinstance(block.get("props"), dict) else {}
+            content = block.get("content")
+            children = block.get("children") if isinstance(block.get("children"), list) else []
+
+            if btype == "heading":
+                raw_lvl = props.get("level", 1)
+                try:
+                    level = max(1, min(3, int(raw_lvl)))
+                except (TypeError, ValueError):
+                    level = 1
+                h = doc.add_heading("", level=level)
+                _append_blocknote_inlines(h, content)
+            elif btype == "paragraph":
+                p = doc.add_paragraph()
+                _append_blocknote_inlines(p, content)
+            elif btype == "bulletListItem":
+                p = doc.add_paragraph(style="List Bullet")
+                _append_blocknote_inlines(p, content)
+            elif btype == "numberedListItem":
+                p = doc.add_paragraph(style="List Number")
+                _append_blocknote_inlines(p, content)
+            elif btype == "checkListItem":
+                checked = bool(props.get("checked"))
+                p = doc.add_paragraph()
+                p.add_run("[x] " if checked else "[ ] ").bold = True
+                _append_blocknote_inlines(p, content)
+            elif btype == "quote":
+                p = doc.add_paragraph()
+                p.paragraph_format.left_indent = Pt(20)
+                _shade_paragraph(p, "F1F5F9")
+                _append_blocknote_inlines(p, content)
+                for r in p.runs:
+                    r.italic = True
+            elif btype == "divider":
+                p = doc.add_paragraph()
+                pPr = p._p.get_or_add_pPr()
+                pBdr = OxmlElement("w:pBdr")
+                bottom = OxmlElement("w:bottom")
+                bottom.set(qn("w:val"), "single")
+                bottom.set(qn("w:sz"), "6")
+                bottom.set(qn("w:space"), "1")
+                bottom.set(qn("w:color"), "CBD5E1")
+                pBdr.append(bottom)
+                pPr.append(pBdr)
+            elif btype == "codeBlock":
+                lang = str(props.get("language") or "").strip()
+                if lang:
+                    lp = doc.add_paragraph()
+                    lr = lp.add_run(f"Code ({lang}):")
+                    lr.bold = True
+                    lr.font.size = Pt(9)
+                    lr.font.color.rgb = RGBColor(0x47, 0x55, 0x69)
+                cp = doc.add_paragraph()
+                _shade_paragraph(cp, "F1F5F9")
+                code_text = _flatten_inline_plain_text(content)
+                cr = cp.add_run(code_text)
+                cr.font.name = "Consolas"
+                cr.font.size = Pt(9.5)
+            elif btype == "table":
+                rows_data = content.get("rows") if isinstance(content, dict) else []
+                if isinstance(rows_data, list) and rows_data:
+                    col_count = max(
+                        (len(r.get("cells") or []) for r in rows_data if isinstance(r, dict)),
+                        default=0,
+                    )
+                    if col_count > 0:
+                        tbl = doc.add_table(rows=len(rows_data), cols=col_count)
+                        tbl.style = "Table Grid"
+                        for r_idx, row_obj in enumerate(rows_data):
+                            cells = (row_obj.get("cells") or []) if isinstance(row_obj, dict) else []
+                            for c_idx in range(col_count):
+                                cell_val = cells[c_idx] if c_idx < len(cells) else []
+                                cell_para = tbl.cell(r_idx, c_idx).paragraphs[0]
+                                if isinstance(cell_val, list):
+                                    _append_blocknote_inlines(cell_para, cell_val)
+                                elif isinstance(cell_val, dict):
+                                    _append_blocknote_inlines(cell_para, cell_val.get("content"))
+                                elif cell_val:
+                                    cell_para.add_run(str(cell_val))
+            else:
+                warnings.append(f"Block type '{btype}' could not be converted verbatim; check original JSON backup.")
+                fallback_txt = _flatten_inline_plain_text(content)
+                if fallback_txt:
+                    p = doc.add_paragraph()
+                    p.add_run(fallback_txt)
+
+            if children:
+                _walk_blocks(doc, children, warnings, depth + 1)
+
+    doc = Document()
+    warnings: list[str] = []
+    if title and title.strip():
+        doc.add_heading(title.strip(), level=0)
+    _walk_blocks(doc, blocks, warnings)
+    buf = io.BytesIO()
+    doc.save(buf)
+    return buf.getvalue(), warnings

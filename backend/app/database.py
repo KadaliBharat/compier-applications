@@ -66,6 +66,11 @@ def run_safe_migrations(target_engine: Engine) -> None:
             "project_id": "VARCHAR(36)",
             "outcome": "VARCHAR(24) NOT NULL DEFAULT 'completed'",
         },
+        "notes": {
+            "format": "VARCHAR(24) NOT NULL DEFAULT 'docx'",
+            "mime_type": "VARCHAR(120) NOT NULL DEFAULT 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'",
+            "backup_object_key": "VARCHAR(512)",
+        },
     }
 
     with target_engine.begin() as conn:
@@ -142,11 +147,20 @@ def run_safe_migrations(target_engine: Engine) -> None:
                 "user_id VARCHAR(36) NOT NULL REFERENCES users(id) ON DELETE CASCADE, "
                 "project_id VARCHAR(36) NOT NULL REFERENCES projects(id) ON DELETE CASCADE, "
                 "title VARCHAR(200) NOT NULL DEFAULT 'Untitled Note', "
+                "format VARCHAR(24) NOT NULL DEFAULT 'docx', "
+                "mime_type VARCHAR(120) NOT NULL DEFAULT 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', "
                 "object_key VARCHAR(512), "
+                "backup_object_key VARCHAR(512), "
                 "content_sha256 VARCHAR(64), "
                 "content_size_bytes INTEGER, "
                 "created_at DATETIME NOT NULL, "
                 "updated_at DATETIME NOT NULL)"
+            )
+        )
+        conn.execute(
+            text(
+                "UPDATE notes SET format = 'blocknote', mime_type = 'application/json; charset=utf-8' "
+                "WHERE object_key LIKE '%.json' AND (format IS NULL OR format = 'docx')"
             )
         )
         conn.execute(text("CREATE INDEX IF NOT EXISTS ix_notes_user_id ON notes (user_id)"))

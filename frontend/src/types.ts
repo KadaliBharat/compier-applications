@@ -148,11 +148,17 @@ export interface FileNode {
 
 export type NoteBlock = Record<string, unknown>;
 
+export type NoteFormat = "docx" | "blocknote";
+
 export interface NoteSummary {
   id: string;
   user_id?: string;
   project_id: string;
   title: string;
+  filename?: string;
+  format?: NoteFormat;
+  mime_type?: string | null;
+  has_backup?: boolean;
   content_sha256?: string | null;
   content_size_bytes?: number | null;
   created_at?: string;
@@ -161,6 +167,8 @@ export interface NoteSummary {
 
 export interface NoteDocument extends NoteSummary {
   content: NoteBlock[];
+  docxBytes?: Uint8Array;
+  migration_warnings?: string[];
 }
 
 export interface Project {

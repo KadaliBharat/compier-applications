@@ -136,10 +136,16 @@ export default function App() {
     noteSearch,
     noteSaveState,
     setNoteSearch,
+    registerSaveTrigger,
+    handleDirtyChange,
     flushPendingNoteSaves,
     handleSelectNote,
     handleCreateNote,
-    handleNoteChange,
+    handleSaveNoteDocx,
+    handleImportDocxNote,
+    handleDownloadNoteDocx,
+    handleMigrateLegacyNote,
+    handleDownloadNoteBackup,
     handleRenameNote,
     handleDuplicateNote,
     handleDeleteNote,
@@ -521,11 +527,17 @@ export default function App() {
         rightWidth={rightWidth} bottomHeight={bottomHeight} consoleDock={consoleDock}
         consoleCollapsed={consoleCollapsed} wordWrap={wordWrap} mobilePane={mobilePane}
         sidebarCollapsed={sidebarCollapsed} saveState={saveState} isAuthenticated={Boolean(user)}
+        authorName={user?.name || "Guest"}
         notes={filteredNotes} activeNote={activeNote} noteLoading={noteLoading} noteSearch={noteSearch}
         noteSaveState={noteSaveState} setNoteSearch={setNoteSearch} resolveNoteTitle={resolveNoteTitle}
-        handleSelectNote={handleSelectNote} handleCreateNote={handleCreateNote} handleNoteChange={handleNoteChange}
+        handleSelectNote={handleSelectNote} handleCreateNote={handleCreateNote}
+        handleSaveNoteDocx={handleSaveNoteDocx} handleNoteDirtyChange={handleDirtyChange}
+        registerNoteSaveTrigger={registerSaveTrigger} handleImportDocxNote={handleImportDocxNote}
+        handleDownloadNoteDocx={handleDownloadNoteDocx} handleMigrateLegacyNote={handleMigrateLegacyNote}
+        handleDownloadNoteBackup={handleDownloadNoteBackup}
         handleRenameNote={handleRenameNote} handleDuplicateNote={handleDuplicateNote} handleDeleteNote={handleDeleteNote}
         handleFlushNotes={flushPendingNoteSaves} handleConvertDocxToNote={handleConvertDocxToNote}
+        onNoteError={(msg) => showToast(msg)}
         onSwitchToCodeMode={handleSwitchToCodeMode}
         runState={runState} consoleChunks={consoleChunks}
         exitInfo={exitInfo} stdinPreset={stdinPreset} runTarget={runTarget} fontSize={fontSize}

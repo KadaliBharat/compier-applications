@@ -54,8 +54,8 @@ export const LegacyDocxCard: React.FC<LegacyDocxCardProps> = ({
         <h2 className="text-lg font-semibold text-foreground">{fileNode.name}</h2>
         <p className="mt-2 text-xs leading-relaxed text-muted-foreground">
           Your legacy Word document is preserved safely in storage and excluded from the compiler.
-          Codz now uses the open-source <strong className="text-foreground">BlockNote Notes Editor</strong> for
-          programming documentation and formatted tables.
+          Codz now uses <strong className="text-foreground">Rebodocs</strong> for full multipage Word
+          document editing (toolbar, ruler, tables, headers/footers, and comments).
         </p>
 
         {error && (

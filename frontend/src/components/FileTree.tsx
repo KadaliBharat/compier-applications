@@ -53,6 +53,8 @@ interface FileTreeProps {
   onRenameNote?: (noteId: string, newTitle: string) => Promise<void>;
   onDuplicateNote?: (noteId: string) => Promise<void>;
   onDeleteNote?: (noteId: string) => Promise<void>;
+  onDownloadNoteDocx?: (noteId: string) => Promise<void> | void;
+  onImportDocxNote?: (file: File) => Promise<void>;
   isDark: boolean;
 }
 
@@ -108,8 +110,11 @@ export const FileTree: React.FC<FileTreeProps> = ({
   onRenameNote,
   onDuplicateNote,
   onDeleteNote,
+  onDownloadNoteDocx,
+  onImportDocxNote,
   isDark,
 }) => {
+  const noteImportInputRef = useRef<HTMLInputElement | null>(null);
   const [expanded, setExpanded] = useState<Record<string, boolean>>({ src: true, utils: true, notes: true });
   const [notesExpanded, setNotesExpanded] = useState(true);
   const [showNoteSearch, setShowNoteSearch] = useState(false);
@@ -639,9 +644,36 @@ export const FileTree: React.FC<FileTreeProps> = ({
                     <Search className="h-3 w-3" />
                   </button>
                 )}
+                {onImportDocxNote && (
+                  <>
+                    <button
+                      type="button"
+                      title="Import .docx into Notes"
+                      aria-label="Import DOCX into Notes"
+                      onClick={() => noteImportInputRef.current?.click()}
+                      className="p-1 rounded text-muted-foreground hover:bg-card/10 hover:text-foreground"
+                    >
+                      <Upload className="h-3 w-3" />
+                    </button>
+                    <input
+                      ref={noteImportInputRef}
+                      type="file"
+                      accept=".docx"
+                      className="hidden"
+                      onChange={async (ev) => {
+                        const file = ev.target.files?.[0];
+                        ev.target.value = "";
+                        if (file) {
+                          setNotesExpanded(true);
+                          await onImportDocxNote(file);
+                        }
+                      }}
+                    />
+                  </>
+                )}
                 <button
                   type="button"
-                  title="New Note"
+                  title="New Word Document / Note"
                   aria-label="New Note"
                   onClick={() => {
                     setNotesExpanded(true);
@@ -722,24 +754,31 @@ export const FileTree: React.FC<FileTreeProps> = ({
                 ) : (
                   notes.map((n) => {
                     const isSelected = activePath === `note:${n.id}`;
+                    const isLegacyJson = n.format === "blocknote";
+                    const displayLabel = n.filename || (isLegacyJson ? n.title : `${n.title}.docx`);
                     return (
                       <div
                         key={n.id}
                         role="treeitem"
                         aria-selected={isSelected}
+                        title={displayLabel}
                         onClick={() => {
                           if (renamingNoteId !== n.id) onSelectNote(n.id);
                         }}
                         className={`group flex cursor-pointer items-center gap-1.5 px-2.5 py-1 text-xs transition ${
                           isSelected
                             ? isDark
-                              ? "bg-indigo-500/20 text-foreground border-r-2 border-indigo-500"
-                              : "bg-indigo-50 text-indigo-900 border-r-2 border-indigo-600"
+                              ? "bg-blue-500/20 text-foreground border-r-2 border-blue-500"
+                              : "bg-blue-50 text-blue-950 border-r-2 border-blue-600"
                             : "text-muted-foreground hover:bg-card/[0.05] hover:text-foreground"
                         }`}
                       >
-                        <span className="inline-flex h-4 w-4 items-center justify-center rounded bg-indigo-600 text-[9px] font-bold text-white shrink-0">
-                          N
+                        <span
+                          className={`inline-flex h-4 w-4 items-center justify-center rounded text-[9px] font-bold text-white shrink-0 ${
+                            isLegacyJson ? "bg-amber-600" : "bg-blue-600"
+                          }`}
+                        >
+                          {isLegacyJson ? "J" : "W"}
                         </span>
                         {renamingNoteId === n.id ? (
                           <input
@@ -766,8 +805,21 @@ export const FileTree: React.FC<FileTreeProps> = ({
                           />
                         ) : (
                           <>
-                            <span className="truncate flex-1">{n.title}</span>
+                            <span className="truncate flex-1">{displayLabel}</span>
                             <div className="hidden group-hover:flex items-center gap-0.5 shrink-0">
+                              {onDownloadNoteDocx && !isLegacyJson && (
+                                <button
+                                  type="button"
+                                  title="Download .docx"
+                                  onClick={(ev) => {
+                                    ev.stopPropagation();
+                                    void onDownloadNoteDocx(n.id);
+                                  }}
+                                  className="p-0.5 rounded hover:bg-card/10 text-muted-foreground hover:text-blue-400"
+                                >
+                                  <Download className="h-3 w-3" />
+                                </button>
+                              )}
                               {onRenameNote && (
                                 <button
                                   type="button"
