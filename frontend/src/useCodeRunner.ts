@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { getRunnerWsUrl } from "./api";
 import type { AuthProviders, ConsoleChunk, Project, User } from "./types";
+import { isBinaryDocumentNode } from "./utils/docxCodec";
 
 interface RunTarget {
   language: "java" | "python";
@@ -72,7 +73,7 @@ export function useCodeRunner({
     const ws = new WebSocket(getRunnerWsUrl());
     wsRef.current = ws;
     const filesPayload = (activeProject.nodes || [])
-      .filter((node) => !node.is_folder)
+      .filter((node) => !node.is_folder && !isBinaryDocumentNode(node))
       .map((node) => ({ path: node.path, content: node.content }));
 
     ws.addEventListener("open", () => {

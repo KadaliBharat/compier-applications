@@ -5,12 +5,21 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from pathlib import PurePosixPath
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile, status
 from fastapi.responses import StreamingResponse
 from sqlalchemy.orm import Session
 
 from .auth import get_current_user
+from .config import get_settings
 from .database import get_db
+from .docx_utils import (
+    DOCX_MIME,
+    decode_and_validate_docx_bytes,
+    decode_docx_bytes,
+    encode_docx_data_uri,
+    is_docx_path,
+    reject_unsupported_office_doc,
+)
 from .models import FileNode, Project, User, new_uuid
 from .schemas import (
     BulkCreateNodesRequest,
@@ -23,7 +32,7 @@ from .schemas import (
     UpdateNodeRequest,
     UpdateProjectRequest,
 )
-from .security import log_activity
+from .security import log_activity, verify_csrf
 from .storage import (
     StorageBackend,
     StorageError,
@@ -36,10 +45,17 @@ from .templates import JAVA_STARTER_FILES, PYTHON_STARTER_FILES
 
 logger = logging.getLogger("codz.projects")
 router = APIRouter(prefix="/api/projects", tags=["projects"])
+settings = get_settings()
+
+
+def _max_file_bytes() -> int:
+    return max(1, settings.max_file_size_mb) * 1024 * 1024
 
 
 def _guess_content_type(path: str) -> str:
     lower = (path or "").lower()
+    if lower.endswith(".docx"):
+        return DOCX_MIME
     if lower.endswith(".json"):
         return "application/json; charset=utf-8"
     return "text/plain; charset=utf-8"
@@ -62,20 +78,30 @@ def _upload_file_node(
     user_id: str,
     project_id: str,
     node: FileNode,
-    content: str,
-) -> tuple[str, bool]:
+    content: str | bytes,
+) -> tuple[str, bool, str]:
     """Upload content for a non-folder FileNode and update its storage metadata.
-    Returns (object_key, is_newly_assigned_key).
+    Returns (object_key, is_newly_assigned_key, serialized_content_for_json).
     """
+    reject_unsupported_office_doc(node.path)
     is_new_key = not bool(node.object_key)
     key = node.object_key or build_object_key(user_id, project_id, node.id)
     _assert_owned_object_key(user_id, project_id, key)
-    meta = storage.put_text(key, content, content_type=_guess_content_type(node.path))
+
+    if is_docx_path(node.path):
+        raw_bytes = decode_and_validate_docx_bytes(content, max_bytes=_max_file_bytes())
+        meta = storage.put_bytes(key, raw_bytes, content_type=DOCX_MIME)
+        serialized = encode_docx_data_uri(raw_bytes)
+    else:
+        text_content = content if isinstance(content, str) else content.decode("utf-8", errors="replace")
+        meta = storage.put_text(key, text_content, content_type=_guess_content_type(node.path))
+        serialized = text_content
+
     node.object_key = meta.key
     node.content_sha256 = meta.sha256
     node.content_size_bytes = meta.size_bytes
     node.content = ""
-    return meta.key, is_new_key
+    return meta.key, is_new_key, serialized
 
 
 def _rollback_new_keys(storage: StorageBackend, keys: list[str]) -> None:
@@ -86,9 +112,36 @@ def _rollback_new_keys(storage: StorageBackend, keys: list[str]) -> None:
             logger.warning("Cleanup warning after failed transaction for key=%s: %s", key, type(exc).__name__)
 
 
+def _read_node_raw_bytes(storage: StorageBackend, user_id: str, node: FileNode) -> bytes:
+    if node.is_folder:
+        return b""
+    if node.object_key:
+        _assert_owned_object_key(user_id, node.project_id, node.object_key)
+        try:
+            return storage.get_bytes(node.object_key)
+        except StorageObjectNotFoundError as exc:
+            logger.error("Missing stored object for node_id=%s key=%s", node.id, node.object_key)
+            raise HTTPException(
+                status_code=status.HTTP_502_BAD_GATEWAY,
+                detail=f"File content for '{node.path}' is missing from object storage.",
+            ) from exc
+        except StorageError as exc:
+            logger.error("Storage read error for node_id=%s key=%s: %s", node.id, node.object_key, exc)
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="Failed to retrieve file content from object storage.",
+            ) from exc
+    if is_docx_path(node.path):
+        return decode_docx_bytes(node.content or "")
+    return (node.content or "").encode("utf-8")
+
+
 def _read_node_content(storage: StorageBackend, user_id: str, node: FileNode) -> str:
     if node.is_folder:
         return ""
+    if is_docx_path(node.path):
+        raw = _read_node_raw_bytes(storage, user_id, node)
+        return encode_docx_data_uri(raw)
     if node.object_key:
         _assert_owned_object_key(user_id, node.project_id, node.object_key)
         try:
@@ -132,12 +185,15 @@ def _serialize_nodes(
 
     out: list[FileNodeOut] = []
     for n in ordered:
+        is_doc = not n.is_folder and is_docx_path(n.path)
         if n.is_folder:
             content = ""
         elif n.id in overrides:
             content = overrides[n.id]
         elif n.object_key:
             content = fetched[n.id]
+        elif is_doc:
+            content = encode_docx_data_uri(decode_docx_bytes(n.content or ""))
         else:
             content = n.content or ""
         out.append(
@@ -147,6 +203,8 @@ def _serialize_nodes(
                 path=n.path,
                 name=n.name,
                 is_folder=n.is_folder,
+                is_binary=is_doc,
+                mime_type=DOCX_MIME if is_doc else None,
                 content=content,
                 updated_at=n.updated_at,
             )
@@ -267,9 +325,9 @@ def create_project(
                 content="",
             )
             if not item["is_folder"]:
-                key, _ = _upload_file_node(storage, current_user.id, project.id, node, item["content"])
+                key, _, ser = _upload_file_node(storage, current_user.id, project.id, node, item["content"])
                 new_keys.append(key)
-                content_map[node.id] = item["content"]
+                content_map[node.id] = ser
             db.add(node)
             created_nodes.append(node)
         log_activity(db, current_user.id, "project_created", f"Created {body.language} project '{project.name}'", project.id)
@@ -351,9 +409,9 @@ def import_workspace(
                 content="",
             )
             if not item.is_folder:
-                key, _ = _upload_file_node(storage, current_user.id, project.id, node, item.content)
+                key, _, ser = _upload_file_node(storage, current_user.id, project.id, node, item.content)
                 new_keys.append(key)
-                content_map[node.id] = item.content
+                content_map[node.id] = ser
             db.add(node)
             imported_nodes.append(node)
 
@@ -400,6 +458,11 @@ def update_project(
         changes.append(f"language={body.language}")
     if body.entry_file is not None:
         norm_entry = normalize_rel_path(body.entry_file)
+        if is_docx_path(norm_entry):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Word documents (.docx) cannot be set as a runnable compiler entry file.",
+            )
         if norm_entry != project.entry_file:
             project.entry_file = norm_entry
             changes.append(f"entry={norm_entry}")
@@ -465,9 +528,9 @@ def create_node(
     overrides: dict[str, str] = {}
     try:
         if not body.is_folder:
-            key, _ = _upload_file_node(storage, current_user.id, project.id, node, body.content)
+            key, _, ser = _upload_file_node(storage, current_user.id, project.id, node, body.content)
             new_keys.append(key)
-            overrides[node.id] = body.content
+            overrides[node.id] = ser
         db.add(node)
         project.updated_at = datetime.now(timezone.utc)
         log_activity(
@@ -548,11 +611,11 @@ def bulk_create_nodes(
             existing = existing_by_path.get(norm_path)
             if existing:
                 if body.overwrite and not existing.is_folder and not item.is_folder:
-                    key, is_new = _upload_file_node(storage, current_user.id, project.id, existing, item.content)
+                    key, is_new, ser = _upload_file_node(storage, current_user.id, project.id, existing, item.content)
                     if is_new:
                         new_keys.append(key)
                     existing.updated_at = now
-                    overrides[existing.id] = item.content
+                    overrides[existing.id] = ser
             else:
                 new_node = FileNode(
                     id=new_uuid(),
@@ -563,9 +626,9 @@ def bulk_create_nodes(
                     content="",
                 )
                 if not item.is_folder:
-                    key, _ = _upload_file_node(storage, current_user.id, project.id, new_node, item.content)
+                    key, _, ser = _upload_file_node(storage, current_user.id, project.id, new_node, item.content)
                     new_keys.append(key)
-                    overrides[new_node.id] = item.content
+                    overrides[new_node.id] = ser
                 db.add(new_node)
                 existing_by_path[norm_path] = new_node
 
@@ -661,14 +724,14 @@ def update_node(
 
     if body.content is not None and not node.is_folder:
         try:
-            key, is_new = _upload_file_node(storage, current_user.id, project.id, node, body.content)
+            key, is_new, ser = _upload_file_node(storage, current_user.id, project.id, node, body.content)
             if is_new:
                 new_keys.append(key)
         except StorageError as exc:
             db.rollback()
             raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=f"Could not save file to storage: {exc}")
         node.updated_at = now
-        overrides[node.id] = body.content
+        overrides[node.id] = ser
         # Avoid flooding activity log on every autosave keystroke; log at most once per 60s per file or rely on recent activity
         log_activity(db, current_user.id, "file_saved", f"Saved '{node.path}' in {project.name}", project.id)
 
@@ -728,6 +791,120 @@ def delete_node(
     return _serialize_nodes(storage, current_user.id, all_nodes)
 
 
+@router.post("/{project_id}/nodes/upload-binary", response_model=list[FileNodeOut], status_code=status.HTTP_201_CREATED)
+async def upload_binary_node(
+    project_id: str,
+    request: Request,
+    file: UploadFile = File(...),
+    path: str | None = Form(default=None),
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Upload a real binary .docx Word document via multipart form-data and store it safely in S3/storage."""
+    verify_csrf(request)
+    project = get_owned_project(db, project_id, current_user)
+    raw_name = (path or file.filename or "").strip()
+    norm_path = normalize_rel_path(raw_name)
+    reject_unsupported_office_doc(norm_path)
+    if not is_docx_path(norm_path):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Binary upload only accepts .docx Microsoft Word documents.",
+        )
+
+    raw_bytes = await file.read(_max_file_bytes() + 1)
+    if len(raw_bytes) > _max_file_bytes():
+        raise HTTPException(
+            status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+            detail=f"Word document exceeds the {settings.max_file_size_mb} MB size limit.",
+        )
+
+    ensure_parent_folders(db, project.id, norm_path)
+    existing = (
+        db.query(FileNode)
+        .filter(FileNode.project_id == project.id, FileNode.path == norm_path)
+        .first()
+    )
+    if existing and existing.is_folder:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=f"'{norm_path}' is a folder")
+
+    storage = get_storage_backend()
+    now = datetime.now(timezone.utc)
+    new_keys: list[str] = []
+    overrides: dict[str, str] = {}
+
+    if existing:
+        node = existing
+        action_name = "file_saved"
+    else:
+        node = FileNode(
+            id=new_uuid(),
+            project_id=project.id,
+            path=norm_path,
+            name=PurePosixPath(norm_path).name,
+            is_folder=False,
+            content="",
+        )
+        db.add(node)
+        action_name = "file_created"
+
+    try:
+        key, is_new, ser = _upload_file_node(storage, current_user.id, project.id, node, raw_bytes)
+        if is_new:
+            new_keys.append(key)
+        node.updated_at = now
+        project.updated_at = now
+        overrides[node.id] = ser
+        log_activity(db, current_user.id, action_name, f"Uploaded Word document '{norm_path}' in {project.name}", project.id)
+        db.commit()
+    except HTTPException:
+        db.rollback()
+        _rollback_new_keys(storage, new_keys)
+        raise
+    except StorageError as exc:
+        db.rollback()
+        _rollback_new_keys(storage, new_keys)
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=f"Storage upload failed: {exc}")
+    except Exception:
+        db.rollback()
+        _rollback_new_keys(storage, new_keys)
+        raise
+
+    all_nodes = db.query(FileNode).filter(FileNode.project_id == project.id).all()
+    return _serialize_nodes(storage, current_user.id, all_nodes, overrides=overrides)
+
+
+@router.get("/{project_id}/nodes/{node_id}/download")
+def download_node_file(
+    project_id: str,
+    node_id: str,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Download an individual project file (streams raw binary .docx bytes cleanly without exposing S3 URLs)."""
+    project = get_owned_project(db, project_id, current_user)
+    node = (
+        db.query(FileNode)
+        .filter(FileNode.id == node_id, FileNode.project_id == project.id, FileNode.is_folder.is_(False))
+        .first()
+    )
+    if not node:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="File not found")
+
+    storage = get_storage_backend()
+    raw_bytes = _read_node_raw_bytes(storage, current_user.id, node)
+    media_type = _guess_content_type(node.path)
+    safe_filename = "".join(c if c.isalnum() or c in ("-", "_", ".", " ") else "_" for c in node.name).strip() or "document.docx"
+    return StreamingResponse(
+        io.BytesIO(raw_bytes),
+        media_type=media_type,
+        headers={
+            "Content-Disposition": f'attachment; filename="{safe_filename}"',
+            "Content-Length": str(len(raw_bytes)),
+        },
+    )
+
+
 @router.get("/{project_id}/export")
 def export_project_zip(
     project_id: str,
@@ -737,11 +914,13 @@ def export_project_zip(
     project = get_owned_project(db, project_id, current_user)
     storage = get_storage_backend()
     buf = io.BytesIO()
-    serialized = _serialize_nodes(storage, current_user.id, list(project.nodes))
     with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
-        for node in serialized:
+        for node in sorted(project.nodes, key=lambda n: n.path.lower()):
             if not node.is_folder:
-                zf.writestr(node.path, node.content or "")
+                if is_docx_path(node.path):
+                    zf.writestr(node.path, _read_node_raw_bytes(storage, current_user.id, node))
+                else:
+                    zf.writestr(node.path, _read_node_content(storage, current_user.id, node))
     buf.seek(0)
     safe_name = "".join(c if c.isalnum() or c in ("-", "_") else "_" for c in project.name) or "project"
     return StreamingResponse(

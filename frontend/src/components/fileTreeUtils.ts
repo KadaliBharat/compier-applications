@@ -1,4 +1,49 @@
 import JSZip from "jszip";
+import { isDocxPath, uint8ArrayToDocxDataUri } from "../utils/docxCodec";
+
+export function isUnsupportedOfficeDoc(path: string): boolean {
+  const lower = path.trim().toLowerCase();
+  return lower.endsWith(".doc") || lower.endsWith(".docm");
+}
+
+export async function fileToBulkUploadItems(
+  file: File,
+  relPathOverride?: string
+): Promise<BulkUploadItem[]> {
+  const rawRel =
+    relPathOverride ||
+    (file as File & { webkitRelativePath?: string }).webkitRelativePath ||
+    file.name;
+  const relPath = rawRel.replace(/\\/g, "/").replace(/^\/+|\/+$/g, "");
+  if (!relPath || shouldIgnorePath(relPath)) return [];
+  if (isUnsupportedOfficeDoc(relPath)) {
+    throw new Error(
+      `Unsupported format for "${file.name}". Only .docx Word documents are supported (not .doc or .docm).`
+    );
+  }
+  if (relPath.toLowerCase().endsWith(".zip")) {
+    const zip = await JSZip.loadAsync(file);
+    const items: BulkUploadItem[] = [];
+    for (const [zPath, zEntry] of Object.entries(zip.files)) {
+      const clean = zPath.replace(/^\/+|\/+$/g, "");
+      if (!clean || shouldIgnorePath(clean) || isUnsupportedOfficeDoc(clean)) continue;
+      if (zEntry.dir) {
+        items.push({ path: clean, is_folder: true, content: "" });
+      } else if (isDocxPath(clean)) {
+        const bytes = await zEntry.async("uint8array");
+        items.push({ path: clean, is_folder: false, content: uint8ArrayToDocxDataUri(bytes) });
+      } else {
+        items.push({ path: clean, is_folder: false, content: await zEntry.async("string") });
+      }
+    }
+    return items;
+  }
+  if (isDocxPath(relPath)) {
+    const bytes = new Uint8Array(await file.arrayBuffer());
+    return [{ path: relPath, is_folder: false, content: uint8ArrayToDocxDataUri(bytes) }];
+  }
+  return [{ path: relPath, is_folder: false, content: await file.text() }];
+}
 import { FileNode } from "../types";
 
 export interface BulkUploadItem {
@@ -71,21 +116,7 @@ export async function readEntryRecursive(
     const file = await new Promise<File>((resolve, reject) => {
       Reflect.apply(fileMethod, entry, [resolve, reject]);
     });
-    if (file.name.toLowerCase().endsWith(".zip")) {
-      const zip = await JSZip.loadAsync(file);
-      const items: BulkUploadItem[] = [];
-      for (const [zPath, zEntry] of Object.entries(zip.files)) {
-        const clean = zPath.replace(/^\/+|\/+$/g, "");
-        if (!clean || shouldIgnorePath(clean)) continue;
-        items.push({
-          path: clean,
-          is_folder: zEntry.dir,
-          content: zEntry.dir ? "" : await zEntry.async("string"),
-        });
-      }
-      return items;
-    }
-    return [{ path: relPath, is_folder: false, content: await file.text() }];
+    return await fileToBulkUploadItems(file, relPath);
   }
 
   if (entry.isDirectory) {

@@ -51,6 +51,9 @@ export function makeDefaultGuestProjects(): Project[] {
 }
 
 export function newFileStarter(filePath: string, language: Language): string {
+  if (filePath.toLowerCase().endsWith(".docx")) {
+    return "";
+  }
   if (filePath.endsWith(".py")) {
     return `# ${filePath}\n\ndef main():\n    print("Running ${filePath}")\n\n\nif __name__ == "__main__":\n    main()\n`;
   }

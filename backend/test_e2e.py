@@ -1441,6 +1441,152 @@ def run_all_tests():
                 db.commit()
         print("[PASS] RBAC, Coding Activity heatmap/periods, Saved Files/Folders, File Inspection, Security Controls & Admin Provisioning")
 
+        # 9b. Microsoft Word (.docx) Creation, Binary Storage, Download, Compiler Exclusion & Security
+        import io as _io
+        from docx import Document as _DocxDocument
+
+        # Create blank .docx inside Java project
+        r_blank_docx = client_a.post(
+            f"/api/projects/{java_proj['id']}/nodes",
+            headers=csrf_headers(client_a),
+            json={"path": "notes/BlankNotes.docx", "is_folder": False, "content": ""},
+        )
+        assert r_blank_docx.status_code == 201, r_blank_docx.text
+        blank_node = next(n for n in r_blank_docx.json() if n["path"] == "notes/BlankNotes.docx")
+        assert blank_node["is_binary"] is True
+        assert blank_node["mime_type"] == "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+
+        # Download blank .docx -> valid python-docx document
+        r_dl_blank = client_a.get(f"/api/projects/{java_proj['id']}/nodes/{blank_node['id']}/download")
+        assert r_dl_blank.status_code == 200 and r_dl_blank.content[:2] == b"PK"
+        _DocxDocument(_io.BytesIO(r_dl_blank.content))
+
+        # Verify SQLite stores empty content + metadata while storage backend holds raw bytes
+        with SessionLocal() as db:
+            db_blank_node = db.query(FileNode).filter(FileNode.id == blank_node["id"]).first()
+            assert db_blank_node is not None and db_blank_node.content == ""
+            assert db_blank_node.object_key and db_blank_node.content_sha256
+            raw_stored = storage.get_bytes(db_blank_node.object_key)
+            assert raw_stored[:2] == b"PK"
+
+        # Build formatted .docx with heading + table and binary-upload it
+        rich_doc = _DocxDocument()
+        rich_doc.add_heading("Project Specification", level=1)
+        p_rich = rich_doc.add_paragraph()
+        p_rich.add_run("Formatted ").bold = True
+        p_rich.add_run("architecture notes").italic = True
+        tbl = rich_doc.add_table(rows=2, cols=2)
+        tbl.cell(0, 0).text = "Module"
+        tbl.cell(0, 1).text = "Status"
+        tbl.cell(1, 0).text = "Compiler"
+        tbl.cell(1, 1).text = "Ready"
+        buf_rich = _io.BytesIO()
+        rich_doc.save(buf_rich)
+        rich_bytes = buf_rich.getvalue()
+
+        r_up_bin = client_a.post(
+            f"/api/projects/{java_proj['id']}/nodes/upload-binary",
+            headers=csrf_headers(client_a),
+            data={"path": "notes/Spec.docx"},
+            files={"file": ("Spec.docx", rich_bytes, "application/vnd.openxmlformats-officedocument.wordprocessingml.document")},
+        )
+        assert r_up_bin.status_code == 201, r_up_bin.text
+        spec_node = next(n for n in r_up_bin.json() if n["path"] == "notes/Spec.docx")
+        assert spec_node["is_binary"] is True and spec_node["content"].startswith("data:")
+
+        # Download binary and parse with python-docx
+        r_dl_spec = client_a.get(f"/api/projects/{java_proj['id']}/nodes/{spec_node['id']}/download")
+        assert r_dl_spec.status_code == 200
+        parsed_spec = _DocxDocument(_io.BytesIO(r_dl_spec.content))
+        assert any("Project Specification" in p.text for p in parsed_spec.paragraphs)
+        assert len(parsed_spec.tables) == 1 and parsed_spec.tables[0].cell(1, 0).text == "Compiler"
+
+        # ZIP export writes true binary .docx bytes (not base64 data URI string)
+        r_zip_docx = client_a.get(f"/api/projects/{java_proj['id']}/export")
+        assert r_zip_docx.status_code == 200
+        with zipfile.ZipFile(_io.BytesIO(r_zip_docx.content)) as zf:
+            exported_spec = zf.read("notes/Spec.docx")
+            assert exported_spec[:2] == b"PK"
+            parsed_zip_doc = _DocxDocument(_io.BytesIO(exported_spec))
+            assert any("Project Specification" in p.text for p in parsed_zip_doc.paragraphs)
+
+        # Reject legacy .doc, .docm, corrupt fake .docx, path traversal, and .docx as entry_file
+        assert client_a.post(
+            f"/api/projects/{java_proj['id']}/nodes",
+            headers=csrf_headers(client_a),
+            json={"path": "notes/legacy.doc", "is_folder": False, "content": ""},
+        ).status_code == 400
+        assert client_a.post(
+            f"/api/projects/{java_proj['id']}/nodes/upload-binary",
+            headers=csrf_headers(client_a),
+            data={"path": "notes/evil.docm"},
+            files={"file": ("evil.docm", rich_bytes, "application/octet-stream")},
+        ).status_code == 400
+        assert client_a.post(
+            f"/api/projects/{java_proj['id']}/nodes/upload-binary",
+            headers=csrf_headers(client_a),
+            data={"path": "notes/corrupt.docx"},
+            files={"file": ("corrupt.docx", b"not a zip docx", "application/octet-stream")},
+        ).status_code == 400
+        assert client_a.post(
+            f"/api/projects/{java_proj['id']}/nodes/upload-binary",
+            headers=csrf_headers(client_a),
+            data={"path": "../../escape.docx"},
+            files={"file": ("escape.docx", rich_bytes, "application/octet-stream")},
+        ).status_code == 400
+        assert client_a.patch(
+            f"/api/projects/{java_proj['id']}",
+            headers=csrf_headers(client_a),
+            json={"entry_file": "notes/Spec.docx"},
+        ).status_code == 400
+
+        # Compiler /api/run blocks .docx as entry_file and succeeds when workspace includes .docx alongside Java code
+        assert client_a.post(
+            "/api/run",
+            headers=csrf_headers(client_a),
+            json={"language": "java", "entry_file": "notes/Spec.docx", "files": [{"path": "notes/Spec.docx", "content": spec_node["content"]}]},
+        ).status_code == 400
+        r_run_with_docx = client_a.post(
+            "/api/run",
+            headers=csrf_headers(client_a),
+            json={
+                "language": "java",
+                "entry_file": "src/Main.java",
+                "files": [
+                    {"path": "src/Main.java", "content": "public class Main { public static void main(String[] args) { System.out.println(\"Java OK with DOCX\"); } }"},
+                    {"path": "notes/Spec.docx", "content": spec_node["content"]},
+                ],
+            },
+        )
+        assert r_run_with_docx.status_code == 200 and r_run_with_docx.json()["exit_code"] == 0
+        assert "Java OK with DOCX" in r_run_with_docx.json()["stdout"]
+
+        # Cross-user ownership isolation on .docx download & binary upload
+        assert client_b.get(f"/api/projects/{java_proj['id']}/nodes/{spec_node['id']}/download").status_code == 404
+        assert client_b.post(
+            f"/api/projects/{java_proj['id']}/nodes/upload-binary",
+            headers=csrf_headers(client_b),
+            data={"path": "notes/Hack.docx"},
+            files={"file": ("Hack.docx", rich_bytes, "application/octet-stream")},
+        ).status_code == 404
+
+        # Admin inspection extracts clean preview text for .docx without exposing storage keys
+        with TestClient(app) as client_admin_docx:
+            r_adm_l = client_admin_docx.post("/api/auth/login", json={"email": "owner.admin@codz.dev", "password": "AdminStrongPassword!99"})
+            assert r_adm_l.status_code == 200
+            with SessionLocal() as db:
+                alice_uid_docx = db.query(User).filter(User.email == "alice@gmail.com").first().id
+            r_adm_prev = client_admin_docx.get(
+                f"/api/admin/users/{alice_uid_docx}/projects/{java_proj['id']}/files/{spec_node['id']}/content"
+            )
+            assert r_adm_prev.status_code == 200
+            adm_prev_json = r_adm_prev.json()
+            assert "Project Specification" in adm_prev_json["content"]
+            assert "Compiler" in adm_prev_json["content"]
+            assert "object_key" not in str(adm_prev_json).lower()
+
+        print("[PASS] Microsoft Word (.docx) creation, binary upload/download, ZIP export, validation, compiler exclusion, RBAC & admin preview")
+
         # 10. Account deletion & user prefix purge
         with SessionLocal() as db:
             bob_id = db.query(User).filter(User.email == "bob@gmail.com").first().id

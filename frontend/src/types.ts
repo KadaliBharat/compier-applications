@@ -140,6 +140,8 @@ export interface FileNode {
   path: string;
   name: string;
   is_folder: boolean;
+  is_binary?: boolean;
+  mime_type?: string | null;
   content: string;
   updated_at?: string;
 }

@@ -3,6 +3,8 @@ import Editor, { type OnMount } from "@monaco-editor/react";
 import { Terminal, WrapText, X } from "lucide-react";
 import { ConsolePanel } from "./ConsolePanel";
 import { FileTree, type BulkUploadItem } from "./FileTree";
+import { WordEditor } from "./WordEditor";
+import { isDocxPath } from "../utils/docxCodec";
 import { getMonacoLanguage } from "../workspaceStorage";
 import { cssVariables } from "../workspaceStyles";
 import type { ConsoleChunk, FileNode, Language, Project } from "../types";
@@ -12,6 +14,7 @@ interface WorkspaceBodyProps {
   openTabs: string[]; dirtyPaths: Record<string, boolean>; isDark: boolean; leftWidth: number;
   rightWidth: number; bottomHeight: number; consoleDock: "right" | "bottom"; consoleCollapsed: boolean;
   wordWrap: boolean; mobilePane: "files" | "editor" | "console"; sidebarCollapsed: boolean;
+  saveState: "saved" | "saving" | "unsaved" | "error";
   runState: "idle" | "compiling" | "running"; consoleChunks: ConsoleChunk[];
   exitInfo: { code: number; durationMs: number } | null; stdinPreset: string;
   runTarget: { language: Language; entryFile: string }; fontSize: number;
@@ -21,8 +24,12 @@ interface WorkspaceBodyProps {
   handleSelectFile: (path: string) => void; handleCreateNode: (path: string, folder: boolean, content?: string) => Promise<void>;
   handleBulkUpload: (items: BulkUploadItem[]) => Promise<void>; handleRenameNode: (node: FileNode, path: string) => Promise<void>;
   handleDeleteNode: (node: FileNode) => Promise<void>; handleSetEntryFile: (path: string) => Promise<void>;
-  handleDownloadZip: () => Promise<void>; handleCloseTab: (path: string, event: MouseEvent) => void;
-  handleEditorChange: (value: string | undefined) => void; handleEditorMount: OnMount;
+  handleDownloadZip: () => Promise<void>; handleDownloadNode: (node: FileNode) => Promise<void>;
+  handleCloseTab: (path: string, event: MouseEvent) => void;
+  handleEditorChange: (value: string | undefined) => void;
+  handleWordDocumentChange: (nodeId: string, nextContent: string) => void;
+  handleManualSave: () => Promise<void>;
+  handleEditorMount: OnMount;
   startResizeLeft: (event: MouseEvent) => void; startResizeRight: (event: MouseEvent) => void;
   startResizeBottom: (event: MouseEvent) => void; handleStop: () => void; handleNotesChange: (notes: string) => void;
   handleSendInteractiveInput: (line: string) => void; handleSendEof: () => void; clearConsole: () => void;
@@ -31,10 +38,11 @@ interface WorkspaceBodyProps {
 export function WorkspaceBody(props: WorkspaceBodyProps) {
   const { activeProject, activeFileNode, activeFilePath, openTabs, dirtyPaths, isDark, leftWidth,
     rightWidth, bottomHeight, consoleDock, consoleCollapsed, wordWrap, mobilePane, sidebarCollapsed,
-    runState, consoleChunks, exitInfo, stdinPreset, runTarget, fontSize, setActiveFilePath,
+    saveState, runState, consoleChunks, exitInfo, stdinPreset, runTarget, fontSize, setActiveFilePath,
     setWordWrap, setConsoleCollapsed, setConsoleDock, setStdinPreset, handleSelectFile,
     handleCreateNode, handleBulkUpload, handleRenameNode, handleDeleteNode, handleSetEntryFile,
-    handleDownloadZip, handleCloseTab, handleEditorChange, handleEditorMount, startResizeLeft,
+    handleDownloadZip, handleDownloadNode, handleCloseTab, handleEditorChange,
+    handleWordDocumentChange, handleManualSave, handleEditorMount, startResizeLeft,
     startResizeRight, startResizeBottom, handleStop, handleNotesChange, handleSendInteractiveInput,
     handleSendEof, clearConsole } = props;
   return (
@@ -59,6 +67,7 @@ export function WorkspaceBody(props: WorkspaceBodyProps) {
                 onDeleteNode={handleDeleteNode}
                 onSetEntryFile={handleSetEntryFile}
                 onDownloadZip={handleDownloadZip}
+                onDownloadNode={handleDownloadNode}
                 isDark={isDark}
               />
             </div>
@@ -106,6 +115,11 @@ export function WorkspaceBody(props: WorkspaceBodyProps) {
                       : "text-muted-foreground hover:bg-secondary/60 border-r-border"
                   }`}
                 >
+                  {isDocxPath(tabPath) && (
+                    <span className="inline-flex h-4 w-4 items-center justify-center rounded bg-blue-600 text-[9px] font-bold text-white shrink-0">
+                      W
+                    </span>
+                  )}
                   <span>{name}</span>
                   {dirty && <span className="h-1.5 w-1.5 rounded-full bg-warning" />}
                   <button
@@ -148,34 +162,44 @@ export function WorkspaceBody(props: WorkspaceBodyProps) {
             </div>
           </div>
 
-          {/* Monaco Code Area */}
+          {/* Monaco Code Area / Word Document Editor */}
           <div className="flex-1 min-h-0">
             {activeFileNode ? (
-              <Editor
-                height="100%"
-                path={activeFileNode.path}
-                language={getMonacoLanguage(activeFileNode.path)}
-                value={activeFileNode.content}
-                theme={isDark ? "codz-dark" : "light"}
-                onChange={handleEditorChange}
-                onMount={handleEditorMount}
-                options={{
-                  fontSize,
-                  fontFamily: "'JetBrains Mono', 'Fira Code', monospace",
-                  minimap: { enabled: false },
-                  automaticLayout: true,
-                  tabSize: 4,
-                  wordWrap: wordWrap ? "on" : "off",
-                  quickSuggestions: { other: true, comments: false, strings: true },
-                  suggestOnTriggerCharacters: true,
-                  parameterHints: { enabled: true },
-                  scrollBeyondLastLine: false,
-                  padding: { top: 14 },
-                  smoothScrolling: true,
-                  cursorBlinking: "smooth",
-                  renderLineHighlight: "all",
-                }}
-              />
+              isDocxPath(activeFileNode.path) ? (
+                <WordEditor
+                  fileNode={activeFileNode}
+                  saveState={saveState}
+                  onChange={handleWordDocumentChange}
+                  onManualSave={handleManualSave}
+                  onDownloadDocx={handleDownloadNode}
+                />
+              ) : (
+                <Editor
+                  height="100%"
+                  path={activeFileNode.path}
+                  language={getMonacoLanguage(activeFileNode.path)}
+                  value={activeFileNode.content}
+                  theme={isDark ? "codz-dark" : "light"}
+                  onChange={handleEditorChange}
+                  onMount={handleEditorMount}
+                  options={{
+                    fontSize,
+                    fontFamily: "'JetBrains Mono', 'Fira Code', monospace",
+                    minimap: { enabled: false },
+                    automaticLayout: true,
+                    tabSize: 4,
+                    wordWrap: wordWrap ? "on" : "off",
+                    quickSuggestions: { other: true, comments: false, strings: true },
+                    suggestOnTriggerCharacters: true,
+                    parameterHints: { enabled: true },
+                    scrollBeyondLastLine: false,
+                    padding: { top: 14 },
+                    smoothScrolling: true,
+                    cursorBlinking: "smooth",
+                    renderLineHighlight: "all",
+                  }}
+                />
+              )
             ) : (
               <div className="flex h-full flex-col items-center justify-center text-sm text-muted-foreground space-y-2">
                 <p>Select or create a file in the Explorer to start coding.</p>

@@ -1,5 +1,4 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
-import JSZip from "jszip";
 import {
   ChevronDown,
   ChevronRight,
@@ -22,12 +21,14 @@ import { ModalShell } from "./ui/Primitives";
 import {
   buildTree,
   BulkUploadItem,
+  fileToBulkUploadItems,
   readEntryRecursive,
-  shouldIgnorePath,
   TreeItem,
 } from "./fileTreeUtils";
 
 export type { BulkUploadItem } from "./fileTreeUtils";
+
+type CreateKind = "java" | "python" | "docx" | "folder";
 
 interface FileTreeProps {
   nodes: FileNode[];
@@ -40,11 +41,19 @@ interface FileTreeProps {
   onDeleteNode: (node: FileNode) => Promise<void>;
   onSetEntryFile: (path: string) => void;
   onDownloadZip: () => void;
+  onDownloadNode?: (node: FileNode) => void;
   isDark: boolean;
 }
 
 function getFileBadge(name: string) {
   const lower = name.toLowerCase();
+  if (lower.endsWith(".docx")) {
+    return (
+      <span className="inline-flex h-4 w-4 items-center justify-center rounded bg-blue-600 text-[9px] font-bold text-white shrink-0">
+        W
+      </span>
+    );
+  }
   if (lower.endsWith(".java")) {
     return (
       <span className="inline-flex h-4 w-4 items-center justify-center rounded bg-warning/15 text-[9px] font-bold text-warning shrink-0">
@@ -79,11 +88,14 @@ export const FileTree: React.FC<FileTreeProps> = ({
   onDeleteNode,
   onSetEntryFile,
   onDownloadZip,
+  onDownloadNode,
   isDark,
 }) => {
-  const [expanded, setExpanded] = useState<Record<string, boolean>>({ src: true, utils: true });
-  const [creating, setCreating] = useState<{ parentPath: string; isFolder: boolean } | null>(null);
+  const [expanded, setExpanded] = useState<Record<string, boolean>>({ src: true, utils: true, notes: true });
+  const [creating, setCreating] = useState<{ parentPath: string; isFolder: boolean; kind: CreateKind } | null>(null);
   const [createValue, setCreateValue] = useState("");
+  const [showNewMenu, setShowNewMenu] = useState(false);
+  const [uploadError, setUploadError] = useState<string | null>(null);
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [renameValue, setRenameValue] = useState("");
   const [isDragOver, setIsDragOver] = useState(false);
@@ -108,22 +120,29 @@ export const FileTree: React.FC<FileTreeProps> = ({
     setExpanded((prev) => ({ ...prev, [path]: !(prev[path] ?? true) }));
   };
 
-  const startCreate = (parentPath: string, isFolder: boolean) => {
+  const startCreate = (parentPath: string, isFolder: boolean, kind: CreateKind = isFolder ? "folder" : "java") => {
     if (parentPath) {
       setExpanded((prev) => ({ ...prev, [parentPath]: true }));
     }
-    setCreating({ parentPath, isFolder });
+    setShowNewMenu(false);
+    setCreating({ parentPath, isFolder, kind });
     setCreateValue("");
   };
 
   const submitCreate = async () => {
     if (!creating) return;
-    const raw = createValue.trim().replace(/^\/+|\/+$/g, "");
+    let raw = createValue.trim().replace(/^\/+|\/+$/g, "");
+    const { parentPath, isFolder, kind } = creating;
     setCreating(null);
     if (!raw) return;
-    const fullPath = creating.parentPath ? `${creating.parentPath}/${raw}` : raw;
-    await onCreateNode(fullPath, creating.isFolder);
-    if (!creating.isFolder) {
+    if (!isFolder && !raw.includes(".")) {
+      if (kind === "docx") raw = `${raw}.docx`;
+      else if (kind === "java") raw = `${raw}.java`;
+      else if (kind === "python") raw = `${raw}.py`;
+    }
+    const fullPath = parentPath ? `${parentPath}/${raw}` : raw;
+    await onCreateNode(fullPath, isFolder);
+    if (!isFolder) {
       onSelectFile(fullPath);
     }
   };
@@ -145,60 +164,59 @@ export const FileTree: React.FC<FileTreeProps> = ({
   const handleUploadFiles = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const files = e.target.files;
     if (!files || files.length === 0) return;
+    setUploadError(null);
     const items: BulkUploadItem[] = [];
-    for (const file of Array.from(files)) {
-      if (file.name.toLowerCase().endsWith(".zip")) {
-        const zip = await JSZip.loadAsync(file);
-        for (const [zPath, entry] of Object.entries(zip.files)) {
-          const clean = zPath.replace(/^\/+|\/+$/g, "");
-          if (!clean || shouldIgnorePath(clean)) continue;
-          if (entry.dir) {
-            items.push({ path: clean, is_folder: true, content: "" });
-          } else {
-            const content = await entry.async("string");
-            items.push({ path: clean, is_folder: false, content });
-          }
-        }
-      } else {
-        const rel = (file as File & { webkitRelativePath?: string }).webkitRelativePath || file.name;
-        const clean = rel.replace(/\\/g, "/").replace(/^\/+|\/+$/g, "");
-        if (!clean || shouldIgnorePath(clean)) continue;
-        const content = await file.text();
-        items.push({ path: clean, is_folder: false, content });
+    try {
+      for (const file of Array.from(files)) {
+        items.push(...(await fileToBulkUploadItems(file)));
       }
-    }
-    e.target.value = "";
-    if (items.length > 0) {
-      await onBulkUpload(items);
+      if (items.length > 0) {
+        await onBulkUpload(items);
+      }
+    } catch (err) {
+      setUploadError(err instanceof Error ? err.message : "Failed to upload selected file.");
+    } finally {
+      e.target.value = "";
     }
   };
 
   const handleDrop = async (e: React.DragEvent) => {
     e.preventDefault();
     setIsDragOver(false);
+    setUploadError(null);
     const dtItems = e.dataTransfer.items;
     const collected: BulkUploadItem[] = [];
-    if (dtItems && dtItems.length > 0) {
-      for (const item of Array.from(dtItems)) {
-        const entry = item.webkitGetAsEntry?.();
-        if (entry) {
-          collected.push(...(await readEntryRecursive(entry)));
+    try {
+      if (dtItems && dtItems.length > 0) {
+        for (const item of Array.from(dtItems)) {
+          const entry = item.webkitGetAsEntry?.();
+          if (entry) {
+            collected.push(...(await readEntryRecursive(entry)));
+          }
+        }
+      } else if (e.dataTransfer.files.length > 0) {
+        for (const f of Array.from(e.dataTransfer.files)) {
+          collected.push(...(await fileToBulkUploadItems(f)));
         }
       }
-    } else if (e.dataTransfer.files.length > 0) {
-      for (const f of Array.from(e.dataTransfer.files)) {
-        if (!shouldIgnorePath(f.name)) {
-          collected.push({ path: f.name, is_folder: false, content: await f.text() });
-        }
+      if (collected.length > 0) {
+        await onBulkUpload(collected);
       }
-    }
-    if (collected.length > 0) {
-      await onBulkUpload(collected);
+    } catch (err) {
+      setUploadError(err instanceof Error ? err.message : "Failed to upload dropped file.");
     }
   };
 
   const renderInlineCreate = (parentPath: string, depth: number) => {
     if (!creating || creating.parentPath !== parentPath) return null;
+    const placeholder =
+      creating.kind === "folder"
+        ? "folder_name"
+        : creating.kind === "docx"
+        ? "Notes.docx"
+        : creating.kind === "python"
+        ? "script.py"
+        : "Main.java / app.py";
     return (
       <div
         style={{ paddingLeft: `${depth * 13 + 12}px` }}
@@ -206,6 +224,10 @@ export const FileTree: React.FC<FileTreeProps> = ({
       >
         {creating.isFolder ? (
           <Folder className="h-3.5 w-3.5 text-primary shrink-0" />
+        ) : creating.kind === "docx" ? (
+          <span className="inline-flex h-4 w-4 items-center justify-center rounded bg-blue-600 text-[9px] font-bold text-white shrink-0">
+            W
+          </span>
         ) : (
           <FileCode2 className="h-3.5 w-3.5 text-info shrink-0" />
         )}
@@ -218,7 +240,7 @@ export const FileTree: React.FC<FileTreeProps> = ({
             if (e.key === "Escape") setCreating(null);
           }}
           onBlur={submitCreate}
-          placeholder={creating.isFolder ? "folder_name" : "Main.java / app.py"}
+          placeholder={placeholder}
           className={`w-full rounded-md px-2 py-0.5 text-xs border focus:outline-none ${
             isDark
               ? "bg-editor border-primary text-primary-foreground"
@@ -417,14 +439,20 @@ export const FileTree: React.FC<FileTreeProps> = ({
         <span className="text-[10px] font-bold uppercase tracking-[0.14em] text-muted-foreground">
           Files
         </span>
-        <div className="flex items-center gap-0.5">
-          <button type="button" title="New File" onClick={() => startCreate("", false)} className={toolButtonClass}>
+        <div className="relative flex items-center gap-0.5">
+          <button
+            type="button"
+            title="New File / Document"
+            aria-label="New File menu"
+            onClick={() => setShowNewMenu((v) => !v)}
+            className={toolButtonClass}
+          >
             <FilePlus className="h-3.5 w-3.5" />
           </button>
-          <button type="button" title="New Folder" onClick={() => startCreate("", true)} className={toolButtonClass}>
+          <button type="button" title="New Folder" onClick={() => startCreate("", true, "folder")} className={toolButtonClass}>
             <FolderPlus className="h-3.5 w-3.5" />
           </button>
-          <button type="button" title="Upload Files or .zip" onClick={() => uploadInputRef.current?.click()} className={toolButtonClass}>
+          <button type="button" title="Upload Files, .docx or .zip" onClick={() => uploadInputRef.current?.click()} className={toolButtonClass}>
             <Upload className="h-3.5 w-3.5" />
           </button>
           <button type="button" title="Upload Folder" onClick={() => folderInputRef.current?.click()} className={toolButtonClass}>
@@ -433,6 +461,58 @@ export const FileTree: React.FC<FileTreeProps> = ({
           <button type="button" title="Download Project ZIP" onClick={onDownloadZip} className={toolButtonClass}>
             <Download className="h-3.5 w-3.5" />
           </button>
+          {showNewMenu && (
+            <>
+              <button
+                type="button"
+                aria-label="Close new file menu"
+                className="fixed inset-0 z-40 cursor-default"
+                onClick={() => setShowNewMenu(false)}
+              />
+              <div
+                role="menu"
+                className={`absolute left-0 top-full z-50 mt-1 w-48 rounded-xl border shadow-2xl py-1 text-xs ${
+                  isDark
+                    ? "bg-popover border-border/20 text-foreground"
+                    : "bg-card border-border text-foreground"
+                }`}
+              >
+                <button
+                  type="button"
+                  onClick={() => startCreate("", false, "java")}
+                  className="flex w-full items-center gap-2 px-3 py-1.5 text-left hover:bg-primary/15"
+                >
+                  <span className="inline-flex h-4 w-4 items-center justify-center rounded bg-warning/15 text-[9px] font-bold text-warning">J</span>
+                  <span>New Java File</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => startCreate("", false, "python")}
+                  className="flex w-full items-center gap-2 px-3 py-1.5 text-left hover:bg-primary/15"
+                >
+                  <span className="inline-flex h-4 w-4 items-center justify-center rounded bg-info/15 text-[9px] font-bold text-info">Py</span>
+                  <span>New Python File</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => startCreate("", true, "folder")}
+                  className="flex w-full items-center gap-2 px-3 py-1.5 text-left hover:bg-primary/15"
+                >
+                  <Folder className="h-3.5 w-3.5 text-primary" />
+                  <span>New Folder</span>
+                </button>
+                <div className="my-1 border-t border-border/20" />
+                <button
+                  type="button"
+                  onClick={() => startCreate("", false, "docx")}
+                  className="flex w-full items-center gap-2 px-3 py-1.5 text-left hover:bg-primary/15"
+                >
+                  <span className="inline-flex h-4 w-4 items-center justify-center rounded bg-blue-600 text-[9px] font-bold text-white">W</span>
+                  <span>New Word Document (.docx)</span>
+                </button>
+              </div>
+            </>
+          )}
           <input ref={uploadInputRef} type="file" multiple className="hidden" onChange={handleUploadFiles} />
           <input
             ref={folderInputRef}
@@ -443,6 +523,15 @@ export const FileTree: React.FC<FileTreeProps> = ({
           />
         </div>
       </div>
+
+      {uploadError && (
+        <div className="mx-2 mt-2 flex items-start justify-between gap-2 rounded-lg border border-destructive/30 bg-destructive/10 px-2.5 py-1.5 text-[11px] text-destructive">
+          <span>{uploadError}</span>
+          <button type="button" onClick={() => setUploadError(null)} className="font-bold hover:opacity-80">
+            ×
+          </button>
+        </div>
+      )}
 
       {/* Tree Content */}
       <div className="flex-1 overflow-y-auto py-1.5">
@@ -522,18 +611,40 @@ export const FileTree: React.FC<FileTreeProps> = ({
                   onClick={() => {
                     const p = ctxMenu.node.path;
                     setCtxMenu(null);
-                    startCreate(p, false);
+                    startCreate(p, false, "java");
                   }}
                   className="w-full text-left px-3 py-1.5 hover:bg-primary/20"
                 >
-                  New File
+                  New Java File
                 </button>
                 <button
                   type="button"
                   onClick={() => {
                     const p = ctxMenu.node.path;
                     setCtxMenu(null);
-                    startCreate(p, true);
+                    startCreate(p, false, "python");
+                  }}
+                  className="w-full text-left px-3 py-1.5 hover:bg-primary/20"
+                >
+                  New Python File
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const p = ctxMenu.node.path;
+                    setCtxMenu(null);
+                    startCreate(p, false, "docx");
+                  }}
+                  className="w-full text-left px-3 py-1.5 hover:bg-primary/20 text-blue-400"
+                >
+                  New Word Document (.docx)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const p = ctxMenu.node.path;
+                    setCtxMenu(null);
+                    startCreate(p, true, "folder");
                   }}
                   className="w-full text-left px-3 py-1.5 hover:bg-primary/20"
                 >
@@ -541,6 +652,21 @@ export const FileTree: React.FC<FileTreeProps> = ({
                 </button>
               </>
             )}
+            {!ctxMenu.node.is_folder &&
+              ctxMenu.node.path.toLowerCase().endsWith(".docx") &&
+              onDownloadNode && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const n = ctxMenu.node;
+                    setCtxMenu(null);
+                    onDownloadNode(n);
+                  }}
+                  className="w-full text-left px-3 py-1.5 hover:bg-primary/20 text-blue-400"
+                >
+                  Download .docx
+                </button>
+              )}
             {!ctxMenu.node.is_folder &&
               (ctxMenu.node.path.endsWith(".py") || ctxMenu.node.path.endsWith(".java")) && (
                 <button

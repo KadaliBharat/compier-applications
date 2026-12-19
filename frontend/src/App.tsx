@@ -145,9 +145,9 @@ export default function App() {
   }, [activeProject, activeFilePath, openTabs]);
 
   const {
-    flushPendingSaves, handleEditorChange, handleManualSave, handleSelectFile, handleCloseTab,
+    flushPendingSaves, handleEditorChange, handleWordDocumentChange, handleManualSave, handleSelectFile, handleCloseTab,
     handleCreateNode, handleBulkUpload, handleRenameNode, handleDeleteNode, handleSetEntryFile,
-    handleNotesChange, handleDownloadZip,
+    handleNotesChange, handleDownloadNode, handleDownloadZip,
   } = useWorkspaceFiles({
     activeProject, activeFileNode, activeFilePath, openTabs, projects, user,
     pendingSavesRef, fileTimersRef, notesTimerRef, setProjects, setDirtyPaths,
@@ -169,7 +169,13 @@ export default function App() {
     if (!activeProject) return { language: "python", entryFile: "main.py" };
     if (activeFilePath?.endsWith(".java")) return { language: "java", entryFile: activeFilePath };
     if (activeFilePath?.endsWith(".py")) return { language: "python", entryFile: activeFilePath };
-    return { language: activeProject.language, entryFile: activeProject.entry_file };
+    const safeEntry =
+      activeProject.entry_file && !activeProject.entry_file.toLowerCase().endsWith(".docx")
+        ? activeProject.entry_file
+        : activeProject.language === "java"
+        ? "src/Main.java"
+        : "main.py";
+    return { language: activeProject.language, entryFile: safeEntry };
   }, [activeProject, activeFilePath]);
 
   const handleRequireAuth = useCallback(() => {
@@ -431,13 +437,14 @@ export default function App() {
         openTabs={openTabs} dirtyPaths={dirtyPaths} isDark={isDark} leftWidth={leftWidth}
         rightWidth={rightWidth} bottomHeight={bottomHeight} consoleDock={consoleDock}
         consoleCollapsed={consoleCollapsed} wordWrap={wordWrap} mobilePane={mobilePane}
-        sidebarCollapsed={sidebarCollapsed} runState={runState} consoleChunks={consoleChunks}
+        sidebarCollapsed={sidebarCollapsed} saveState={saveState} runState={runState} consoleChunks={consoleChunks}
         exitInfo={exitInfo} stdinPreset={stdinPreset} runTarget={runTarget} fontSize={fontSize}
         setActiveFilePath={setActiveFilePath} setWordWrap={setWordWrap} setConsoleCollapsed={setConsoleCollapsed}
         setConsoleDock={setConsoleDock} setStdinPreset={setStdinPreset} handleSelectFile={handleSelectFile}
         handleCreateNode={handleCreateNode} handleBulkUpload={handleBulkUpload} handleRenameNode={handleRenameNode}
         handleDeleteNode={handleDeleteNode} handleSetEntryFile={handleSetEntryFile} handleDownloadZip={handleDownloadZip}
-        handleCloseTab={handleCloseTab} handleEditorChange={handleEditorChange} handleEditorMount={handleEditorMount}
+        handleDownloadNode={handleDownloadNode} handleCloseTab={handleCloseTab} handleEditorChange={handleEditorChange}
+        handleWordDocumentChange={handleWordDocumentChange} handleManualSave={handleManualSave} handleEditorMount={handleEditorMount}
         startResizeLeft={startResizeLeft} startResizeRight={startResizeRight} startResizeBottom={startResizeBottom}
         handleStop={handleStop} handleNotesChange={handleNotesChange} handleSendInteractiveInput={handleSendInteractiveInput}
         handleSendEof={handleSendEof} clearConsole={clearConsole}

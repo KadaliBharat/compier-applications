@@ -295,13 +295,20 @@ def _kill_process_tree(proc: asyncio.subprocess.Process) -> None:
             pass
 
 
+_NON_CODE_BINARY_EXTS = (".docx", ".doc", ".docm", ".dotx", ".dotm", ".pdf", ".png", ".jpg", ".jpeg", ".zip")
+
+
+def _is_non_executable_doc(path: str) -> bool:
+    return (path or "").strip().lower().endswith(_NON_CODE_BINARY_EXTS)
+
+
 def _safe_write_files(workdir: Path, files: list[dict]) -> list[Path]:
     total_size = 0
     written: list[Path] = []
     root = workdir.resolve()
     for item in files:
         raw_path = (item.get("path") or "").replace("\\", "/").strip().strip("/")
-        if not raw_path:
+        if not raw_path or _is_non_executable_doc(raw_path):
             continue
         parts = [p for p in raw_path.split("/") if p]
         if not parts or any(p in (".", "..") for p in parts):
@@ -310,6 +317,8 @@ def _safe_write_files(workdir: Path, files: list[dict]) -> list[Path]:
         if not dest.is_relative_to(root):
             raise ValueError(f"Path traversal blocked: {raw_path}")
         content = item.get("content") or ""
+        if content.startswith("data:application/vnd.openxmlformats"):
+            continue
         total_size += len(content.encode("utf-8", errors="replace"))
         if total_size > settings.max_payload_bytes:
             raise ValueError("Workspace payload exceeds 2 MB execution limit")
@@ -535,6 +544,8 @@ async def run_sync(
 
     if len(body.files) > 200:
         raise HTTPException(status_code=400, detail="Too many files in workspace (max 200).")
+    if _is_non_executable_doc(body.entry_file):
+        raise HTTPException(status_code=400, detail="Word documents (.docx) cannot be compiled or executed.")
 
     workdir = Path(tempfile.mkdtemp(prefix="codz_sync_"))
     started = time.perf_counter()
@@ -796,6 +807,11 @@ async def ws_run(websocket: WebSocket):
         entry_file = (init_msg.get("entry_file") or "").replace("\\", "/").strip().strip("/")
         files = init_msg.get("files") or []
         initial_stdin = init_msg.get("stdin") or ""
+
+        if _is_non_executable_doc(entry_file):
+            await send_evt("stderr", data="Word documents (.docx) cannot be compiled or executed.\n")
+            await send_evt("exit", code=1, duration_ms=0)
+            return
 
         if len(files) > 200:
             await send_evt("stderr", data="Too many files in workspace (max 200).\n")

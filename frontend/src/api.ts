@@ -81,7 +81,9 @@ function request<T>(path: string, options?: RequestInit): Promise<T>;
 async function request<T>(path: string, options: RequestInit = {}): Promise<T | undefined> {
   const method = (options.method || "GET").toUpperCase();
   const headers = new Headers(options.headers);
-  if (!headers.has("Content-Type")) headers.set("Content-Type", "application/json");
+  if (!headers.has("Content-Type") && !(options.body instanceof FormData)) {
+    headers.set("Content-Type", "application/json");
+  }
 
   if (method !== "GET" && method !== "HEAD" && method !== "OPTIONS") {
     const csrf = readCookie("codz_csrf") || cachedCsrfToken;
@@ -304,6 +306,32 @@ export const api = {
     request<FileNode[]>(`/api/projects/${projectId}/nodes/${nodeId}`, {
       method: "DELETE",
     }),
+
+  uploadBinaryNode: (projectId: string, file: File, path?: string) => {
+    const formData = new FormData();
+    formData.append("file", file);
+    if (path) {
+      formData.append("path", path);
+    }
+    return request<FileNode[]>(`/api/projects/${projectId}/nodes/upload-binary`, {
+      method: "POST",
+      body: formData,
+    });
+  },
+
+  getNodeDownloadUrl: (projectId: string, nodeId: string) =>
+    apiUrl(`/api/projects/${projectId}/nodes/${nodeId}/download`),
+
+  downloadNodeBlob: async (projectId: string, nodeId: string): Promise<Blob> => {
+    const res = await fetch(apiUrl(`/api/projects/${projectId}/nodes/${nodeId}/download`), {
+      method: "GET",
+      credentials: "include",
+    });
+    if (!res.ok) {
+      throw new ApiError("Unable to download document from workspace.", res.status);
+    }
+    return res.blob();
+  },
 
   runtimeInfo: () =>
     request<{

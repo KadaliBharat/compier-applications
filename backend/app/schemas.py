@@ -187,6 +187,8 @@ class FileNodeOut(BaseModel):
     path: str
     name: str
     is_folder: bool
+    is_binary: bool = False
+    mime_type: Optional[str] = None
     content: str
     updated_at: datetime
 

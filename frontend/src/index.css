@@ -144,3 +144,132 @@
     scroll-behavior: auto !important;
   }
 }
+
+/* Microsoft Word (.docx) document sheet styles */
+.codz-docx-sheet {
+  color: #111827;
+  font-family: "Calibri", "Inter", system-ui, -apple-system, sans-serif;
+  font-size: 11pt;
+  line-height: 1.5;
+  outline: none;
+  word-wrap: break-word;
+}
+
+.codz-docx-sheet > *:first-child {
+  margin-top: 0;
+}
+
+.codz-docx-sheet p {
+  margin: 0 0 0.65em 0;
+  min-height: 1.2em;
+}
+
+.codz-docx-sheet h1 {
+  font-size: 1.75em;
+  font-weight: 700;
+  line-height: 1.25;
+  margin: 0.85em 0 0.4em 0;
+  color: #0f172a;
+}
+
+.codz-docx-sheet h2 {
+  font-size: 1.35em;
+  font-weight: 700;
+  line-height: 1.3;
+  margin: 0.75em 0 0.35em 0;
+  color: #1e293b;
+}
+
+.codz-docx-sheet h3 {
+  font-size: 1.12em;
+  font-weight: 600;
+  line-height: 1.35;
+  margin: 0.65em 0 0.3em 0;
+  color: #1e293b;
+}
+
+.codz-docx-sheet ul {
+  list-style-type: disc;
+  margin: 0.35em 0 0.7em 0;
+  padding-left: 1.65em;
+}
+
+.codz-docx-sheet ol {
+  list-style-type: decimal;
+  margin: 0.35em 0 0.7em 0;
+  padding-left: 1.65em;
+}
+
+.codz-docx-sheet li {
+  margin-bottom: 0.25em;
+}
+
+.codz-docx-sheet li p {
+  margin: 0;
+}
+
+.codz-docx-sheet blockquote {
+  border-left: 3px solid #6366f1;
+  margin: 0.6em 0;
+  padding-left: 0.9em;
+  color: #475569;
+}
+
+.codz-docx-sheet a {
+  color: #2563eb;
+  text-decoration: underline;
+  cursor: pointer;
+}
+
+.codz-docx-sheet table {
+  border-collapse: collapse;
+  table-layout: fixed;
+  width: 100%;
+  margin: 0.75em 0;
+}
+
+.codz-docx-sheet th,
+.codz-docx-sheet td {
+  border: 1px solid #cbd5e1;
+  min-width: 60px;
+  padding: 6px 10px;
+  vertical-align: top;
+  position: relative;
+}
+
+.codz-docx-sheet th {
+  background-color: #f1f5f9;
+  font-weight: 600;
+  text-align: left;
+}
+
+.codz-docx-sheet td p,
+.codz-docx-sheet th p {
+  margin: 0;
+}
+
+.codz-docx-sheet .selectedCell::after {
+  background: rgba(59, 130, 246, 0.14);
+  content: "";
+  inset: 0;
+  pointer-events: none;
+  position: absolute;
+}
+
+.codz-docx-sheet .column-resize-handle {
+  background-color: #3b82f6;
+  bottom: -2px;
+  pointer-events: none;
+  position: absolute;
+  right: -2px;
+  top: 0;
+  width: 3px;
+}
+
+.codz-docx-sheet p.is-editor-empty:first-child::before {
+  color: #94a3b8;
+  content: attr(data-placeholder);
+  float: left;
+  height: 0;
+  pointer-events: none;
+}

@@ -11,8 +11,9 @@ from sqlalchemy.orm import Session
 from .auth import _issue_auth_token, record_admin_audit, require_admin
 from .config import get_settings
 from .database import get_db
+from .docx_utils import extract_docx_preview_text, is_docx_path
 from .models import ActivityLog, AdminAuditLog, AuthEvent, AuthToken, ExecutionLog, FileNode, Project, User, UserSession
-from .projects import _read_node_content
+from .projects import _read_node_content, _read_node_raw_bytes
 from .schemas import (
     ActivityLogOut,
     AdminAuditLogOut,
@@ -688,12 +689,17 @@ def inspect_user_file_content(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="File not found")
 
     storage = get_storage_backend()
-    content = _read_node_content(storage, target.id, node)
-    size_bytes = int(
-        node.content_size_bytes
-        if node.content_size_bytes is not None
-        else len(content.encode("utf-8"))
-    )
+    if is_docx_path(node.path):
+        raw_bytes = _read_node_raw_bytes(storage, target.id, node)
+        content = extract_docx_preview_text(raw_bytes)
+        size_bytes = len(raw_bytes)
+    else:
+        content = _read_node_content(storage, target.id, node)
+        size_bytes = int(
+            node.content_size_bytes
+            if node.content_size_bytes is not None
+            else len(content.encode("utf-8"))
+        )
 
     record_admin_audit(
         db,

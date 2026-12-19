@@ -5,6 +5,13 @@ import { api } from "./api";
 import type { BulkUploadItem } from "./components/FileTree";
 import { newFileStarter } from "./starterTemplates";
 import type { FileNode, Project, User } from "./types";
+import {
+  DOCX_MIME,
+  dataUriToUint8Array,
+  editorHtmlToDocxDataUri,
+  isBinaryDocumentNode,
+  isDocxPath,
+} from "./utils/docxCodec";
 import { GUEST_STORAGE_KEY } from "./workspaceStorage";
 
 export interface PendingSaveEntry {
@@ -93,14 +100,10 @@ export function useWorkspaceFiles(options: WorkspaceFileOptions) {
     }
   }, [pendingSavesRef, setDirtyPaths, setLastSavedAt, setSaveState, showToast, user]);
 
-  const handleEditorChange = useCallback((value: string | undefined) => {
-    if (!activeProject || !activeFileNode || value === undefined) return;
-    const path = activeFileNode.path;
-    const projectId = activeProject.id;
-    const nodeId = activeFileNode.id;
+  const queueNodeContentSave = useCallback((projectId: string, nodeId: string, path: string, value: string) => {
     setProjects((previous) => previous.map((project) => project.id !== projectId ? project : {
       ...project,
-      nodes: (project.nodes || []).map((node) => node.path === path ? { ...node, content: value } : node),
+      nodes: (project.nodes || []).map((node) => node.id === nodeId ? { ...node, content: value } : node),
     }));
     setDirtyPaths((paths) => ({ ...paths, [path]: true }));
     if (!user) {
@@ -120,7 +123,19 @@ export function useWorkspaceFiles(options: WorkspaceFileOptions) {
       if (latest) void persistSingleEntry(key, latest);
     }, 700);
     fileTimersRef.current.set(key, timerId);
-  }, [activeFileNode, activeProject, fileTimersRef, pendingSavesRef, persistSingleEntry, setDirtyPaths, setLastSavedAt, setProjects, setSaveState, user]);
+  }, [fileTimersRef, pendingSavesRef, persistSingleEntry, setDirtyPaths, setLastSavedAt, setProjects, setSaveState, user]);
+
+  const handleEditorChange = useCallback((value: string | undefined) => {
+    if (!activeProject || !activeFileNode || value === undefined) return;
+    queueNodeContentSave(activeProject.id, activeFileNode.id, activeFileNode.path, value);
+  }, [activeFileNode, activeProject, queueNodeContentSave]);
+
+  const handleWordDocumentChange = useCallback((nodeId: string, value: string) => {
+    if (!activeProject) return;
+    const node = (activeProject.nodes || []).find((item) => item.id === nodeId);
+    if (!node) return;
+    queueNodeContentSave(activeProject.id, node.id, node.path, value);
+  }, [activeProject, queueNodeContentSave]);
 
   const handleManualSave = useCallback(async () => {
     if (!activeProject || !activeFileNode) return;
@@ -158,7 +173,18 @@ export function useWorkspaceFiles(options: WorkspaceFileOptions) {
 
   const handleCreateNode = useCallback(async (path: string, isFolder: boolean, customContent?: string) => {
     if (!activeProject) return;
-    const content = isFolder ? "" : customContent !== undefined ? customContent : newFileStarter(path, activeProject.language);
+    let content = isFolder
+      ? ""
+      : customContent !== undefined
+      ? customContent
+      : newFileStarter(path, activeProject.language);
+    if (!isFolder && isDocxPath(path) && !content) {
+      content = await editorHtmlToDocxDataUri(
+        "<p></p>",
+        { marginPreset: "normal", pageSize: "letter" },
+        path
+      );
+    }
     if (user) {
       try {
         const updatedNodes = await api.createNode(activeProject.id, { path, is_folder: isFolder, content });
@@ -181,7 +207,15 @@ export function useWorkspaceFiles(options: WorkspaceFileOptions) {
         newNodes.push({ id: `g-${Date.now()}-${index}`, path: folderPath, name: parts[index - 1]!, is_folder: true, content: "" });
       }
     }
-    newNodes.push({ id: `g-${Date.now()}`, path, name: parts[parts.length - 1]!, is_folder: isFolder, content });
+    newNodes.push({
+      id: `g-${Date.now()}`,
+      path,
+      name: parts[parts.length - 1]!,
+      is_folder: isFolder,
+      is_binary: !isFolder && isDocxPath(path),
+      mime_type: !isFolder && isDocxPath(path) ? DOCX_MIME : null,
+      content,
+    });
     setProjects((previous) => previous.map((project) => project.id === activeProject.id ? { ...project, nodes: newNodes } : project));
   }, [activeProject, setLastSavedAt, setProjects, showToast, user]);
 
@@ -190,7 +224,7 @@ export function useWorkspaceFiles(options: WorkspaceFileOptions) {
     const uploadedFiles = items.filter((item) => !item.is_folder);
     const firstJava = uploadedFiles.find((file) => file.path.endsWith(".java"));
     const firstPython = uploadedFiles.find((file) => file.path.endsWith(".py"));
-    const firstRunnable = firstJava || firstPython || uploadedFiles[0];
+    const firstRunnable = firstJava || firstPython;
     let updatedLanguage = activeProject.language;
     let updatedEntry = activeProject.entry_file;
     if (firstJava && !firstPython && activeProject.language !== "java") {
@@ -233,13 +267,17 @@ export function useWorkspaceFiles(options: WorkspaceFileOptions) {
         if (current && !current.is_folder && !item.is_folder) byPath.set(normalized, { ...current, content: item.content });
         else if (!current) byPath.set(normalized, {
           id: `g-${Date.now()}-${sequence++}`, path: normalized, name: parts[parts.length - 1]!,
-          is_folder: item.is_folder, content: item.is_folder ? "" : item.content,
+          is_folder: item.is_folder,
+          is_binary: !item.is_folder && isDocxPath(normalized),
+          mime_type: !item.is_folder && isDocxPath(normalized) ? DOCX_MIME : null,
+          content: item.is_folder ? "" : item.content,
         });
       }
       setProjects((previous) => previous.map((project) => project.id === activeProject.id
         ? { ...project, language: updatedLanguage, entry_file: updatedEntry, nodes: Array.from(byPath.values()) } : project));
     }
-    if (firstRunnable) handleSelectFile(firstRunnable.path);
+    const targetOpen = firstRunnable || uploadedFiles[0];
+    if (targetOpen) handleSelectFile(targetOpen.path);
     showToast(`Uploaded ${uploadedFiles.length} file${uploadedFiles.length === 1 ? "" : "s"}!`);
   }, [activeProject, handleSelectFile, setLastSavedAt, setProjects, showToast, user]);
 
@@ -313,10 +351,43 @@ export function useWorkspaceFiles(options: WorkspaceFileOptions) {
     }
   }, [activeProject, notesTimerRef, setProjects, user]);
 
+  const handleDownloadNode = useCallback(async (node: FileNode) => {
+    if (!activeProject || node.is_folder) return;
+    try {
+      let blob: Blob;
+      if (user && !node.id.startsWith("g-")) {
+        await flushPendingSaves();
+        blob = await api.downloadNodeBlob(activeProject.id, node.id);
+      } else if (isBinaryDocumentNode(node)) {
+        const bytes = dataUriToUint8Array(node.content || "");
+        const copy = new Uint8Array(bytes.byteLength);
+        copy.set(bytes);
+        blob = new Blob([copy.buffer], { type: DOCX_MIME });
+      } else {
+        blob = new Blob([node.content || ""], { type: "text/plain;charset=utf-8" });
+      }
+      const url = URL.createObjectURL(blob);
+      const anchor = document.createElement("a");
+      anchor.href = url;
+      anchor.download = node.name;
+      anchor.click();
+      URL.revokeObjectURL(url);
+    } catch (error) {
+      showToast(error instanceof Error ? error.message : "Could not download file");
+    }
+  }, [activeProject, flushPendingSaves, showToast, user]);
+
   const handleDownloadZip = useCallback(async () => {
     if (!activeProject) return;
     const zip = new JSZip();
-    for (const node of activeProject.nodes || []) if (!node.is_folder) zip.file(node.path, node.content || "");
+    for (const node of activeProject.nodes || []) {
+      if (node.is_folder) continue;
+      if (isBinaryDocumentNode(node) && node.content) {
+        zip.file(node.path, dataUriToUint8Array(node.content));
+      } else {
+        zip.file(node.path, node.content || "");
+      }
+    }
     const blob = await zip.generateAsync({ type: "blob" });
     const url = URL.createObjectURL(blob);
     const anchor = document.createElement("a");
@@ -327,8 +398,8 @@ export function useWorkspaceFiles(options: WorkspaceFileOptions) {
   }, [activeProject]);
 
   return {
-    flushPendingSaves, handleEditorChange, handleManualSave, handleSelectFile, handleCloseTab,
+    flushPendingSaves, handleEditorChange, handleWordDocumentChange, handleManualSave, handleSelectFile, handleCloseTab,
     handleCreateNode, handleBulkUpload, handleRenameNode, handleDeleteNode, handleSetEntryFile,
-    handleNotesChange, handleDownloadZip,
+    handleNotesChange, handleDownloadNode, handleDownloadZip,
   };
 }
