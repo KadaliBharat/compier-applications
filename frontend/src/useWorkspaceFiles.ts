@@ -43,7 +43,7 @@ interface WorkspaceFileOptions {
   setActiveFilePath: Dispatch<SetStateAction<string | null>>;
   setOpenTabs: Dispatch<SetStateAction<string[]>>;
   setMobilePane: Dispatch<SetStateAction<"files" | "editor" | "console">>;
-  showToast: (message: string) => void;
+  showToast: (message: string, action?: { label: string; onClick: () => void }) => void;
 }
 
 export function useWorkspaceFiles(options: WorkspaceFileOptions) {
@@ -534,8 +534,26 @@ export function useWorkspaceFiles(options: WorkspaceFileOptions) {
     const cleanDest = destFolderPath.replace(/\\/g, "/").trim().replace(/^\/+|\/+$/g, "");
     const targetPath = cleanDest ? `${cleanDest}/${node.name}` : node.name;
     if (targetPath === node.path) return;
+    const prevIdx = node.path.lastIndexOf("/");
+    const prevFolder = prevIdx === -1 ? "" : node.path.slice(0, prevIdx);
+    const prevLabel = prevFolder ? prevFolder.split("/").join(" / ") : "Project Root";
+    const destLabel = cleanDest ? cleanDest.split("/").join(" / ") : "Project Root";
     await handleRenameNode(node, targetPath, overwrite);
-    showToast(`Moved "${node.name}" to ${cleanDest || "project root"}`);
+    const movedNode: FileNode = { ...node, path: targetPath };
+    if (overwrite) {
+      showToast(`Moved "${node.name}" to ${destLabel}`);
+    } else {
+      showToast(`Moved "${node.name}" to ${destLabel}`, {
+        label: "Undo",
+        onClick: () => {
+          void handleRenameNode(movedNode, node.path, false)
+            .then(() => showToast(`Restored "${node.name}" to ${prevLabel}`))
+            .catch(() => {
+              // Error already surfaced via showToast inside handleRenameNode
+            });
+        },
+      });
+    }
   }, [handleRenameNode, showToast]);
 
   const handleDeleteNode = useCallback(async (node: FileNode) => {

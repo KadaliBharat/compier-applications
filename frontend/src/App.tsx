@@ -3,7 +3,8 @@ import type { OnMount } from "@monaco-editor/react";
 import { api } from "./api";
 import { WorkspaceHeader } from "./components/WorkspaceHeader";
 import { WorkspaceBody } from "./components/WorkspaceBody";
-import { WorkspaceDialogs } from "./components/WorkspaceDialogs";
+import { WorkspaceDialogs, type ToastAction } from "./components/WorkspaceDialogs";
+import { rememberProjectLanguage } from "./languageRegistry";
 import { AdminDashboard, AdminTab } from "./components/AdminDashboard";
 import type { AuthMode } from "./components/AuthModal";
 import { MyProjectsPage } from "./components/MyProjectsPage";
@@ -92,12 +93,40 @@ export default function App() {
     return () => document.removeEventListener("mousedown", onDocMouseDown);
   }, [projectMenuOpen, profileMenuOpen]);
 
-  // Toast
+  // Toast (with optional Undo action for file/folder moves)
   const [toast, setToast] = useState<string | null>(null);
+  const [toastAction, setToastAction] = useState<ToastAction | null>(null);
+  const toastTimerRef = useRef<number | null>(null);
+  const [runtimeAvailability, setRuntimeAvailability] = useState<{
+    python_available?: boolean;
+    java_available?: boolean;
+  }>({});
 
-  const showToast = useCallback((msg: string) => {
+  const dismissToast = useCallback(() => {
+    if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
+    setToast(null);
+    setToastAction(null);
+  }, []);
+
+  const showToast = useCallback((msg: string, action?: ToastAction) => {
+    if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
     setToast(msg);
-    setTimeout(() => setToast((cur) => (cur === msg ? null : cur)), 3600);
+    setToastAction(action || null);
+    toastTimerRef.current = window.setTimeout(() => {
+      setToast((cur) => (cur === msg ? null : cur));
+      setToastAction(null);
+    }, action ? 6500 : 3600);
+  }, []);
+
+  useEffect(() => {
+    api.runtimeInfo()
+      .then((info) => {
+        setRuntimeAvailability({
+          python_available: info.python_available,
+          java_available: info.java_available,
+        });
+      })
+      .catch(() => {});
   }, []);
 
   useEffect(() => {
@@ -124,6 +153,12 @@ export default function App() {
     () => projects.find((p) => p.id === activeProjectId) || projects[0],
     [projects, activeProjectId]
   );
+
+  useEffect(() => {
+    if (activeProject?.id && activeProject.language) {
+      rememberProjectLanguage(activeProject.id, activeProject.language);
+    }
+  }, [activeProject?.id, activeProject?.language]);
 
   const activeFileNode = useMemo(
     () => (activeProject?.nodes || []).find((n) => !n.is_folder && n.path === activeFilePath) || null,
@@ -568,6 +603,7 @@ export default function App() {
         projectMenuRef={projectMenuRef} profileMenuRef={profileMenuRef} runState={runState}
         runTarget={runTarget} saveState={saveState} lastSavedStr={lastSavedStr}
         workspaceMode={workspaceMode} noteSaveState={noteSaveState} mobilePane={mobilePane}
+        fontSize={fontSize} runtimeAvailability={runtimeAvailability}
         setSidebarCollapsed={setSidebarCollapsed} setProjectMenuOpen={setProjectMenuOpen}
         setProjectFilter={setProjectFilter} setNewProjModal={setNewProjModal} setFontSize={setFontSize}
         setIsDark={setIsDark} setProfileMenuOpen={setProfileMenuOpen} setAdminTab={setAdminTab}
@@ -622,7 +658,8 @@ export default function App() {
       <WorkspaceDialogs
         authModalOpen={authModalOpen} authInitialMode={authInitialMode} authResetToken={authResetToken}
         providers={providers} newProjModal={newProjModal} newProjName={newProjName} newProjLang={newProjLang}
-        toast={toast} setAuthModalOpen={setAuthModalOpen} setNewProjModal={setNewProjModal}
+        toast={toast} toastAction={toastAction} onDismissToast={dismissToast}
+        setAuthModalOpen={setAuthModalOpen} setNewProjModal={setNewProjModal}
         setNewProjName={setNewProjName} setNewProjLang={setNewProjLang} handleAuthSuccess={handleAuthSuccess}
         handleCreateProject={handleCreateProject}
       />

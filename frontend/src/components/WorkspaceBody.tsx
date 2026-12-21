@@ -1,11 +1,14 @@
-import { useEffect, useRef } from "react";
+import { lazy, Suspense, useEffect, useRef } from "react";
 import type { Dispatch, MouseEvent, SetStateAction } from "react";
 import Editor, { type OnMount } from "@monaco-editor/react";
 import { Code2, Terminal, WrapText, X } from "lucide-react";
 import { ConsolePanel } from "./ConsolePanel";
 import { FileTree, type BulkUploadItem } from "./FileTree";
 import { LegacyDocxCard } from "./LegacyDocxCard";
-import { RebodocsNotesEditor } from "./RebodocsNotesEditor";
+
+const RebodocsNotesEditor = lazy(() =>
+  import("./RebodocsNotesEditor").then((m) => ({ default: m.RebodocsNotesEditor }))
+);
 import { getViewStateForFile, saveViewStateForFile } from "../utils/editorViewState";
 import { isDocxPath } from "../utils/legacyDocx";
 import { extractNoteId, isNoteTabPath } from "../useProjectNotes";
@@ -396,20 +399,28 @@ export function WorkspaceBody(props: WorkspaceBodyProps) {
                   Loading document...
                 </div>
               ) : activeNote ? (
-                <RebodocsNotesEditor
-                  note={activeNote}
-                  authorName={authorName}
-                  isDark={isDark}
-                  isGuest={!isAuthenticated}
-                  saveState={noteSaveState}
-                  onSaveDocx={handleSaveNoteDocx}
-                  onDirtyChange={handleNoteDirtyChange}
-                  onRegisterSaveTrigger={registerNoteSaveTrigger}
-                  onDownloadDocx={handleDownloadNoteDocx}
-                  onMigrateLegacyNote={handleMigrateLegacyNote}
-                  onDownloadBackup={handleDownloadNoteBackup}
-                  onError={onNoteError}
-                />
+                <Suspense
+                  fallback={
+                    <div className="flex h-full items-center justify-center text-sm text-muted-foreground">
+                      Loading document editor...
+                    </div>
+                  }
+                >
+                  <RebodocsNotesEditor
+                    note={activeNote}
+                    authorName={authorName}
+                    isDark={isDark}
+                    isGuest={!isAuthenticated}
+                    saveState={noteSaveState}
+                    onSaveDocx={handleSaveNoteDocx}
+                    onDirtyChange={handleNoteDirtyChange}
+                    onRegisterSaveTrigger={registerNoteSaveTrigger}
+                    onDownloadDocx={handleDownloadNoteDocx}
+                    onMigrateLegacyNote={handleMigrateLegacyNote}
+                    onDownloadBackup={handleDownloadNoteBackup}
+                    onError={onNoteError}
+                  />
+                </Suspense>
               ) : (
                 <div className="flex h-full items-center justify-center text-sm text-muted-foreground">
                   Document not found or still loading.

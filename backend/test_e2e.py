@@ -2005,6 +2005,18 @@ def run_all_tests():
         r_del_c = client_a.delete(f"/api/projects/{mv_pid}/nodes/{dup_src_id}?changed_only=true", headers=h_a)
         assert r_del_c.status_code == 200 and r_del_c.json() == []
 
+        # Concurrent move requests on the same destination -> never 500, at most one succeeds and the other gets 409/404
+        from concurrent.futures import ThreadPoolExecutor as _TPE
+        r_conc1 = client_a.post(f"/api/projects/{mv_pid}/nodes?changed_only=true", headers=h_a, json={"path": "race_a/Shared.java", "is_folder": False, "content": "RACE_A"})
+        r_conc2 = client_a.post(f"/api/projects/{mv_pid}/nodes?changed_only=true", headers=h_a, json={"path": "race_b/Shared.java", "is_folder": False, "content": "RACE_B"})
+        c1_id = next(n["id"] for n in r_conc1.json() if not n["is_folder"])
+        c2_id = next(n["id"] for n in r_conc2.json() if not n["is_folder"])
+        with _TPE(max_workers=2) as _pool:
+            f1 = _pool.submit(client_a.patch, f"/api/projects/{mv_pid}/nodes/{c1_id}?changed_only=true", headers=h_a, json={"new_path": "race_dst/Shared.java"})
+            f2 = _pool.submit(client_a.patch, f"/api/projects/{mv_pid}/nodes/{c2_id}?changed_only=true", headers=h_a, json={"new_path": "race_dst/Shared.java"})
+            statuses = sorted([f1.result().status_code, f2.result().status_code])
+        assert all(s in (200, 409) for s in statuses) and 200 in statuses, f"Unexpected concurrent move statuses: {statuses}"
+
         # No-package Java compilation inside nested folder with spaces & hyphens
         spaced_path = "java/conditional statements/else-if statement/Program73.java"
         spaced_code = 'public class Program73 {\n    public static void main(String[] args) {\n        System.out.println("Hello from Program73!");\n    }\n}\n'

@@ -7,6 +7,7 @@ from pathlib import PurePosixPath
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request, UploadFile, status
 from fastapi.responses import StreamingResponse
+from sqlalchemy.exc import IntegrityError, OperationalError
 from sqlalchemy.orm import Session
 
 from .auth import get_current_user
@@ -1120,6 +1121,13 @@ def update_node(
     project.updated_at = now
     try:
         db.commit()
+    except (IntegrityError, OperationalError) as exc:
+        db.rollback()
+        _rollback_new_keys(storage, new_keys)
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="A concurrent file or folder change conflicted with this move. Please refresh and try again.",
+        ) from exc
     except Exception:
         db.rollback()
         _rollback_new_keys(storage, new_keys)

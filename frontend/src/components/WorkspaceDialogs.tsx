@@ -3,9 +3,16 @@ import { AuthModal, type AuthMode } from "./AuthModal";
 import { Button, ModalShell } from "./ui/Primitives";
 import type { AuthProviders, Language, User } from "../types";
 
+export interface ToastAction {
+  label: string;
+  onClick: () => void;
+}
+
 interface WorkspaceDialogsProps {
   authModalOpen: boolean; authInitialMode: AuthMode; authResetToken: string; providers: AuthProviders;
   newProjModal: boolean; newProjName: string; newProjLang: Language; toast: string | null;
+  toastAction?: ToastAction | null;
+  onDismissToast?: () => void;
   setAuthModalOpen: Dispatch<SetStateAction<boolean>>; setNewProjModal: Dispatch<SetStateAction<boolean>>;
   setNewProjName: Dispatch<SetStateAction<string>>; setNewProjLang: Dispatch<SetStateAction<Language>>;
   handleAuthSuccess: (user: User) => Promise<void>; handleCreateProject: (event: FormEvent) => Promise<void>;
@@ -14,7 +21,7 @@ const languages: Language[] = ["python", "java"];
 
 export function WorkspaceDialogs(props: WorkspaceDialogsProps) {
   const { authModalOpen, authInitialMode, authResetToken, providers, newProjModal, newProjName,
-    newProjLang, toast, setAuthModalOpen, setNewProjModal, setNewProjName, setNewProjLang,
+    newProjLang, toast, toastAction, onDismissToast, setAuthModalOpen, setNewProjModal, setNewProjName, setNewProjLang,
     handleAuthSuccess, handleCreateProject } = props;
   return (
     <>
@@ -73,10 +80,27 @@ export function WorkspaceDialogs(props: WorkspaceDialogsProps) {
         </form>
       </ModalShell>
 
-      {/* Toast Notification */}
+      {/* Toast Notification (supports Undo action for file/folder moves) */}
       {toast && (
-        <div className="fixed bottom-4 left-1/2 -translate-x-1/2 z-50 rounded-xl bg-popover/95 border border-primary/30 px-4 py-2 text-xs text-foreground shadow-2xl backdrop-blur-md animate-slide-up">
-          {toast}
+        <div
+          role="status"
+          aria-live="polite"
+          className="fixed bottom-4 left-1/2 -translate-x-1/2 z-50 flex items-center gap-3 rounded-xl bg-popover/95 border border-primary/35 px-4 py-2 text-xs text-foreground shadow-2xl backdrop-blur-md animate-slide-up"
+        >
+          <span>{toast}</span>
+          {toastAction && (
+            <button
+              type="button"
+              onClick={() => {
+                const fn = toastAction.onClick;
+                onDismissToast?.();
+                fn();
+              }}
+              className="rounded-lg bg-primary/20 border border-primary/40 px-2.5 py-0.5 text-[11px] font-semibold text-primary hover:bg-primary/30 transition"
+            >
+              {toastAction.label}
+            </button>
+          )}
         </div>
       )}
     </>

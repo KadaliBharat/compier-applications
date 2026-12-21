@@ -25,6 +25,7 @@ import {
 } from "lucide-react";
 import { FileNode, NoteSummary } from "../types";
 import { ModalShell } from "./ui/Primitives";
+import { MoveItemModal, recordRecentMoveDestination } from "./MoveItemModal";
 import { loadExplorerState, saveExplorerState } from "../utils/editorViewState";
 import {
   buildTree,
@@ -152,7 +153,6 @@ export const FileTree: React.FC<FileTreeProps> = ({
   const [draggingNodeId, setDraggingNodeId] = useState<string | null>(null);
   const [dropTargetFolder, setDropTargetFolder] = useState<string | null>(null);
   const [moveTargetNode, setMoveTargetNode] = useState<FileNode | null>(null);
-  const [moveDestFolder, setMoveDestFolder] = useState<string>("");
   const [movingBusy, setMovingBusy] = useState(false);
   const [moveError, setMoveError] = useState<string | null>(null);
   const [conflictPrompt, setConflictPrompt] = useState<{
@@ -250,6 +250,7 @@ export const FileTree: React.FC<FileTreeProps> = ({
     setMoveError(null);
     try {
       await onMoveNode(node, cleanDest, overwrite);
+      recordRecentMoveDestination(projectId, cleanDest);
       if (cleanDest) {
         setExpanded((prev) => ({ ...prev, [cleanDest]: true }));
       }
@@ -264,7 +265,6 @@ export const FileTree: React.FC<FileTreeProps> = ({
 
   const openMoveDialog = (node: FileNode) => {
     setMoveError(null);
-    setMoveDestFolder(getParentFolder(node.path));
     setMoveTargetNode(node);
   };
 
@@ -577,6 +577,17 @@ export const FileTree: React.FC<FileTreeProps> = ({
                 <span className="truncate">{node.name}</span>
               )}
 
+              {isDropHere && (
+                <span
+                  className={`ml-1 rounded px-1.5 py-0 text-[9px] font-semibold shrink-0 ${
+                    isDropInvalid
+                      ? "bg-destructive/20 text-destructive"
+                      : "bg-primary/25 text-primary"
+                  }`}
+                >
+                  {isDropInvalid ? "Invalid" : "Drop here"}
+                </span>
+              )}
               {isTemp && (
                 <span className="ml-1 inline-flex items-center gap-0.5 text-[9px] font-medium text-warning shrink-0">
                   <Loader2 className="h-2.5 w-2.5 animate-spin" />
@@ -817,6 +828,11 @@ export const FileTree: React.FC<FileTreeProps> = ({
 
       {/* Tree Content */}
       <div className="flex-1 overflow-y-auto py-1.5">
+        {draggingNodeId && (
+          <div className="mx-2 mb-1.5 rounded-lg border border-dashed border-primary/50 bg-primary/10 px-2.5 py-1.5 text-[10px] font-medium text-primary text-center">
+            Drop on a folder to move, or drop here for Project Root
+          </div>
+        )}
         {renderInlineCreate("", 0)}
         {tree.length === 0 && !creating ? (
           <div className="px-4 py-8 text-center text-xs text-muted-foreground space-y-3">
@@ -1246,7 +1262,7 @@ export const FileTree: React.FC<FileTreeProps> = ({
               className="w-full text-left px-3 py-1.5 hover:bg-primary/20 flex items-center gap-2"
             >
               <FolderInput className="h-3.5 w-3.5 text-primary" />
-              <span>Move...</span>
+              <span>Move to folder</span>
             </button>
             <button
               type="button"
@@ -1257,7 +1273,7 @@ export const FileTree: React.FC<FileTreeProps> = ({
               }}
               className="w-full text-left px-3 py-1.5 hover:bg-primary/20"
             >
-              Rename
+              {ctxMenu.node.is_folder ? "Rename Folder" : "Rename File"}
             </button>
             <button
               type="button"
@@ -1267,7 +1283,7 @@ export const FileTree: React.FC<FileTreeProps> = ({
               }}
               className="w-full text-left px-3 py-1.5 hover:bg-primary/20"
             >
-              Copy Path
+              Copy File Path
             </button>
             <div className="my-1 border-t border-border/[0.08]" />
             <button
@@ -1405,128 +1421,22 @@ export const FileTree: React.FC<FileTreeProps> = ({
         )}
       </ModalShell>
 
-      {/* Move File / Folder Destination Picker */}
-      <ModalShell
-        isOpen={moveTargetNode !== null}
+      {/* Beginner-friendly Move File / Folder Dialog */}
+      <MoveItemModal
+        projectId={projectId}
+        projectName={projectName}
+        targetNode={moveTargetNode}
+        allFolderPaths={allFolderPaths}
+        busy={movingBusy}
+        error={moveError}
         onClose={() => {
-          if (!movingBusy) {
-            setMoveTargetNode(null);
-            setMoveError(null);
-          }
+          setMoveTargetNode(null);
+          setMoveError(null);
         }}
-        title={
-          moveTargetNode
-            ? `Move ${moveTargetNode.is_folder ? "folder" : "file"} "${moveTargetNode.name}"`
-            : "Move item"
-        }
-        maxWidth="max-w-md"
-      >
-        {moveTargetNode && (
-          <div className="space-y-3 text-xs">
-            <div className="rounded-lg border border-border bg-muted/40 px-3 py-2 space-y-1 text-[11px]">
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-muted-foreground">Current path</span>
-                <span className="font-mono text-foreground truncate">{moveTargetNode.path}</span>
-              </div>
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-muted-foreground">Destination</span>
-                <span className="font-mono text-primary truncate">
-                  {moveDestFolder ? `${moveDestFolder}/${moveTargetNode.name}` : moveTargetNode.name}
-                </span>
-              </div>
-            </div>
-
-            <div className="space-y-1">
-              <label className="text-[11px] font-semibold text-muted-foreground uppercase tracking-wider">
-                Select Destination Folder
-              </label>
-              <div className="max-h-56 overflow-y-auto rounded-lg border border-border bg-background/60 p-1 space-y-0.5">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setMoveError(null);
-                    setMoveDestFolder("");
-                  }}
-                  className={`flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left transition ${
-                    moveDestFolder === ""
-                      ? "bg-primary/20 text-primary font-medium"
-                      : "text-foreground hover:bg-muted/60"
-                  }`}
-                >
-                  <Folder className="h-3.5 w-3.5 shrink-0 text-primary" />
-                  <span>/ (Project Root)</span>
-                  {getParentFolder(moveTargetNode.path) === "" && (
-                    <span className="ml-auto text-[10px] text-muted-foreground">current</span>
-                  )}
-                </button>
-                {allFolderPaths.map((folderPath) => {
-                  const disabled =
-                    moveTargetNode.is_folder &&
-                    (folderPath === moveTargetNode.path || folderPath.startsWith(`${moveTargetNode.path}/`));
-                  const isCurrent = getParentFolder(moveTargetNode.path) === folderPath;
-                  const depth = folderPath.split("/").length;
-                  return (
-                    <button
-                      key={folderPath}
-                      type="button"
-                      disabled={disabled}
-                      onClick={() => {
-                        setMoveError(null);
-                        setMoveDestFolder(folderPath);
-                      }}
-                      style={{ paddingLeft: `${depth * 12 + 10}px` }}
-                      className={`flex w-full items-center gap-2 rounded-md pr-2.5 py-1.5 text-left transition ${
-                        disabled
-                          ? "opacity-40 cursor-not-allowed text-muted-foreground"
-                          : moveDestFolder === folderPath
-                          ? "bg-primary/20 text-primary font-medium"
-                          : "text-foreground hover:bg-muted/60"
-                      }`}
-                    >
-                      <Folder className="h-3.5 w-3.5 shrink-0 text-primary/80" />
-                      <span className="truncate">{folderPath}</span>
-                      {disabled && (
-                        <span className="ml-auto text-[10px] text-muted-foreground">invalid</span>
-                      )}
-                      {!disabled && isCurrent && (
-                        <span className="ml-auto text-[10px] text-muted-foreground">current</span>
-                      )}
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-
-            {moveError && (
-              <div className="rounded-lg border border-destructive/30 bg-destructive/10 px-3 py-2 text-xs text-destructive">
-                {moveError}
-              </div>
-            )}
-
-            <div className="flex justify-end gap-2 pt-1">
-              <button
-                type="button"
-                disabled={movingBusy}
-                onClick={() => {
-                  setMoveTargetNode(null);
-                  setMoveError(null);
-                }}
-                className="rounded-lg px-3 py-1.5 text-xs text-muted-foreground hover:text-foreground disabled:opacity-50"
-              >
-                Cancel
-              </button>
-              <button
-                type="button"
-                disabled={movingBusy || moveDestFolder === getParentFolder(moveTargetNode.path)}
-                onClick={() => void attemptMove(moveTargetNode, moveDestFolder)}
-                className="rounded-lg bg-primary px-3.5 py-1.5 text-xs font-semibold text-primary-foreground hover:bg-primary/90 disabled:opacity-50"
-              >
-                {movingBusy ? "Moving..." : "Move Here"}
-              </button>
-            </div>
-          </div>
-        )}
-      </ModalShell>
+        onConfirmMove={async (node, destFolder) => {
+          await attemptMove(node, destFolder);
+        }}
+      />
 
       {/* Overwrite Conflict Confirmation */}
       <ModalShell
