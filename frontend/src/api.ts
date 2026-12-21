@@ -323,8 +323,12 @@ export const api = {
     return res.blob();
   },
 
-  createNode: (projectId: string, payload: { path: string; is_folder: boolean; content?: string }) =>
-    request<FileNode[]>(`/api/projects/${projectId}/nodes`, {
+  createNode: (
+    projectId: string,
+    payload: { path: string; is_folder: boolean; content?: string },
+    opts?: { changedOnly?: boolean }
+  ) =>
+    request<FileNode[]>(`/api/projects/${projectId}/nodes${opts?.changedOnly ? "?changed_only=true" : ""}`, {
       method: "POST",
       body: JSON.stringify(payload),
     }),
@@ -342,17 +346,24 @@ export const api = {
   updateNode: (
     projectId: string,
     nodeId: string,
-    payload: { new_path?: string; content?: string }
+    payload: { new_path?: string; content?: string; overwrite?: boolean },
+    opts?: { changedOnly?: boolean }
   ) =>
-    request<FileNode[]>(`/api/projects/${projectId}/nodes/${nodeId}`, {
-      method: "PATCH",
-      body: JSON.stringify(payload),
-    }),
+    request<FileNode[]>(
+      `/api/projects/${projectId}/nodes/${nodeId}${opts?.changedOnly ? "?changed_only=true" : ""}`,
+      {
+        method: "PATCH",
+        body: JSON.stringify(payload),
+      }
+    ),
 
-  deleteNode: (projectId: string, nodeId: string) =>
-    request<FileNode[]>(`/api/projects/${projectId}/nodes/${nodeId}`, {
-      method: "DELETE",
-    }),
+  deleteNode: (projectId: string, nodeId: string, opts?: { changedOnly?: boolean }) =>
+    request<FileNode[]>(
+      `/api/projects/${projectId}/nodes/${nodeId}${opts?.changedOnly ? "?changed_only=true" : ""}`,
+      {
+        method: "DELETE",
+      }
+    ),
 
   uploadBinaryNode: (projectId: string, file: File, path?: string) => {
     const formData = new FormData();

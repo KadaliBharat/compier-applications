@@ -268,6 +268,7 @@ class BulkCreateNodesRequest(BaseModel):
 class UpdateNodeRequest(BaseModel):
     new_path: Optional[str] = Field(default=None, min_length=1, max_length=512)
     content: Optional[str] = None
+    overwrite: bool = False
 
 
 class ImportNodeItem(BaseModel):

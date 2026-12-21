@@ -12,9 +12,11 @@ import {
   FilePlus,
   FileText,
   Folder,
+  FolderInput,
   FolderOpen,
   FolderPlus,
   FolderUp,
+  Loader2,
   Pencil,
   PlayCircle,
   Search,
@@ -23,6 +25,7 @@ import {
 } from "lucide-react";
 import { FileNode, NoteSummary } from "../types";
 import { ModalShell } from "./ui/Primitives";
+import { loadExplorerState, saveExplorerState } from "../utils/editorViewState";
 import {
   buildTree,
   BulkUploadItem,
@@ -36,6 +39,7 @@ export type { BulkUploadItem } from "./fileTreeUtils";
 type CreateKind = "java" | "python" | "docx" | "folder";
 
 interface FileTreeProps {
+  userId?: string;
   projectId?: string;
   projectName?: string;
   nodes: FileNode[];
@@ -44,7 +48,8 @@ interface FileTreeProps {
   onSelectFile: (path: string) => void;
   onCreateNode: (path: string, isFolder: boolean, content?: string) => Promise<void>;
   onBulkUpload: (items: BulkUploadItem[]) => Promise<void>;
-  onRenameNode: (node: FileNode, newPath: string) => Promise<void>;
+  onRenameNode: (node: FileNode, newPath: string, overwrite?: boolean) => Promise<void>;
+  onMoveNode: (node: FileNode, destFolderPath: string, overwrite?: boolean) => Promise<void>;
   onDeleteNode: (node: FileNode) => Promise<void>;
   onSetEntryFile: (path: string) => void;
   onDownloadZip: () => void;
@@ -95,6 +100,7 @@ function getFileBadge(name: string) {
 }
 
 export const FileTree: React.FC<FileTreeProps> = ({
+  userId,
   projectId,
   projectName,
   nodes,
@@ -104,6 +110,7 @@ export const FileTree: React.FC<FileTreeProps> = ({
   onCreateNode,
   onBulkUpload,
   onRenameNode,
+  onMoveNode,
   onDeleteNode,
   onSetEntryFile,
   onDownloadZip,
@@ -121,8 +128,14 @@ export const FileTree: React.FC<FileTreeProps> = ({
   isDark,
 }) => {
   const noteImportInputRef = useRef<HTMLInputElement | null>(null);
-  const [expanded, setExpanded] = useState<Record<string, boolean>>({});
-  const [notesExpanded, setNotesExpanded] = useState(false);
+  const submittingCreateRef = useRef(false);
+  const [expanded, setExpanded] = useState<Record<string, boolean>>(() =>
+    loadExplorerState(userId, projectId).expanded
+  );
+  const [notesExpanded, setNotesExpanded] = useState<boolean>(() =>
+    loadExplorerState(userId, projectId).notesExpanded
+  );
+  const hydratedScopeRef = useRef<string>(`${userId || "guest"}:${projectId || ""}`);
   const [showNoteSearch, setShowNoteSearch] = useState(false);
   const [creatingNote, setCreatingNote] = useState(false);
   const [newNoteTitle, setNewNoteTitle] = useState("");
@@ -136,6 +149,17 @@ export const FileTree: React.FC<FileTreeProps> = ({
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [renameValue, setRenameValue] = useState("");
   const [isDragOver, setIsDragOver] = useState(false);
+  const [draggingNodeId, setDraggingNodeId] = useState<string | null>(null);
+  const [dropTargetFolder, setDropTargetFolder] = useState<string | null>(null);
+  const [moveTargetNode, setMoveTargetNode] = useState<FileNode | null>(null);
+  const [moveDestFolder, setMoveDestFolder] = useState<string>("");
+  const [movingBusy, setMovingBusy] = useState(false);
+  const [moveError, setMoveError] = useState<string | null>(null);
+  const [conflictPrompt, setConflictPrompt] = useState<{
+    node: FileNode;
+    destFolder: string;
+    targetPath: string;
+  } | null>(null);
   const [ctxMenu, setCtxMenu] = useState<{ x: number; y: number; node: FileNode } | null>(null);
   const [confirmDeleteNode, setConfirmDeleteNode] = useState<FileNode | null>(null);
   const [deletingNode, setDeletingNode] = useState(false);
@@ -145,15 +169,26 @@ export const FileTree: React.FC<FileTreeProps> = ({
 
   const tree = useMemo(() => buildTree(nodes), [nodes]);
   const allFolderPaths = useMemo(
-    () => nodes.filter((n) => n.is_folder).map((n) => n.path),
+    () => nodes.filter((n) => n.is_folder).map((n) => n.path).sort((a, b) => a.localeCompare(b)),
     [nodes]
   );
 
-  // Always start collapsed when switching projects or loading the workspace
+  // Restore saved folder expansion state per user & project (defaults to collapsed only for unseen projects)
   useEffect(() => {
-    setExpanded({});
-    setNotesExpanded(false);
-  }, [projectId]);
+    const scope = `${userId || "guest"}:${projectId || ""}`;
+    if (hydratedScopeRef.current === scope) return;
+    hydratedScopeRef.current = scope;
+    const saved = loadExplorerState(userId, projectId);
+    setExpanded(saved.expanded);
+    setNotesExpanded(saved.notesExpanded);
+  }, [userId, projectId]);
+
+  // Persist expansion state locally per user & project whenever the user toggles folders
+  useEffect(() => {
+    const scope = `${userId || "guest"}:${projectId || ""}`;
+    if (hydratedScopeRef.current !== scope) return;
+    saveExplorerState(userId, projectId, { expanded, notesExpanded });
+  }, [userId, projectId, expanded, notesExpanded]);
 
   const handleCollapseAll = () => {
     setExpanded({});
@@ -165,6 +200,72 @@ export const FileTree: React.FC<FileTreeProps> = ({
     for (const p of allFolderPaths) next[p] = true;
     setExpanded(next);
     if (onCreateNote) setNotesExpanded(true);
+  };
+
+  const isInvalidMoveTarget = (node: FileNode, destFolder: string) => {
+    if (!node.is_folder) return false;
+    return destFolder === node.path || destFolder.startsWith(`${node.path}/`);
+  };
+
+  const getParentFolder = (path: string) => {
+    const idx = path.lastIndexOf("/");
+    return idx === -1 ? "" : path.slice(0, idx);
+  };
+
+  const attemptMove = async (node: FileNode, destFolder: string, overwrite = false) => {
+    const cleanDest = destFolder.replace(/\\/g, "/").trim().replace(/^\/+|\/+$/g, "");
+    const targetPath = cleanDest ? `${cleanDest}/${node.name}` : node.name;
+    if (targetPath === node.path) {
+      setMoveTargetNode(null);
+      return;
+    }
+    if (isInvalidMoveTarget(node, cleanDest)) {
+      setMoveError("Cannot move a folder into itself or one of its subfolders.");
+      return;
+    }
+    const existing = nodes.find((n) => n.path === targetPath && n.id !== node.id);
+    if (existing && !overwrite) {
+      if (node.is_folder || existing.is_folder) {
+        setMoveError(`Cannot move "${node.name}": '${targetPath}' already exists as a ${existing.is_folder ? "folder" : "file"}.`);
+        return;
+      }
+      setConflictPrompt({ node, destFolder: cleanDest, targetPath });
+      return;
+    }
+    if (node.is_folder) {
+      const existingPaths = new Set(
+        nodes
+          .filter((n) => n.path !== node.path && !n.path.startsWith(`${node.path}/`))
+          .map((n) => n.path)
+      );
+      const hasSubConflict = nodes
+        .filter((n) => n.path.startsWith(`${node.path}/`))
+        .some((d) => existingPaths.has(targetPath + d.path.slice(node.path.length)));
+      if (hasSubConflict) {
+        setMoveError("Destination folder has conflicting nested paths.");
+        return;
+      }
+    }
+    setMovingBusy(true);
+    setMoveError(null);
+    try {
+      await onMoveNode(node, cleanDest, overwrite);
+      if (cleanDest) {
+        setExpanded((prev) => ({ ...prev, [cleanDest]: true }));
+      }
+      setMoveTargetNode(null);
+      setConflictPrompt(null);
+    } catch (err) {
+      setMoveError(err instanceof Error ? err.message : "Failed to move item.");
+    } finally {
+      setMovingBusy(false);
+    }
+  };
+
+  const openMoveDialog = (node: FileNode) => {
+    setMoveError(null);
+    setMoveDestFolder(getParentFolder(node.path));
+    setMoveTargetNode(node);
   };
 
   const toolButtonClass = `p-1.5 rounded-lg transition ${
@@ -186,26 +287,33 @@ export const FileTree: React.FC<FileTreeProps> = ({
     if (parentPath) {
       setExpanded((prev) => ({ ...prev, [parentPath]: true }));
     }
+    submittingCreateRef.current = false;
     setShowNewMenu(false);
     setCreating({ parentPath, isFolder, kind });
     setCreateValue("");
   };
 
   const submitCreate = async () => {
-    if (!creating) return;
+    if (!creating || submittingCreateRef.current) return;
+    submittingCreateRef.current = true;
     let raw = createValue.trim().replace(/^\/+|\/+$/g, "");
     const { parentPath, isFolder, kind } = creating;
     setCreating(null);
-    if (!raw) return;
+    setCreateValue("");
+    if (!raw) {
+      submittingCreateRef.current = false;
+      return;
+    }
     if (!isFolder && !raw.includes(".")) {
       if (kind === "docx") raw = `${raw}.docx`;
       else if (kind === "java") raw = `${raw}.java`;
       else if (kind === "python") raw = `${raw}.py`;
     }
     const fullPath = parentPath ? `${parentPath}/${raw}` : raw;
-    await onCreateNode(fullPath, isFolder);
-    if (!isFolder) {
-      onSelectFile(fullPath);
+    try {
+      await onCreateNode(fullPath, isFolder);
+    } finally {
+      submittingCreateRef.current = false;
     }
   };
 
@@ -245,7 +353,18 @@ export const FileTree: React.FC<FileTreeProps> = ({
   const handleDrop = async (e: React.DragEvent) => {
     e.preventDefault();
     setIsDragOver(false);
+    setDropTargetFolder(null);
     setUploadError(null);
+    // Internal node drag to project root
+    const internalNodeId = e.dataTransfer.getData("application/x-codz-node") || draggingNodeId;
+    if (internalNodeId) {
+      setDraggingNodeId(null);
+      const dragged = nodes.find((n) => n.id === internalNodeId);
+      if (dragged && getParentFolder(dragged.path) !== "") {
+        await attemptMove(dragged, "");
+      }
+      return;
+    }
     const dtItems = e.dataTransfer.items;
     const collected: BulkUploadItem[] = [];
     try {
@@ -319,15 +438,70 @@ export const FileTree: React.FC<FileTreeProps> = ({
       const isActive = !node.is_folder && activePath === node.path;
       const isEntry = !node.is_folder && entryFile === node.path;
       const isRunnable = node.path.endsWith(".py") || node.path.endsWith(".java");
+      const isTemp = node.id.startsWith("temp-");
+      const draggingNode = draggingNodeId ? nodes.find((n) => n.id === draggingNodeId) : undefined;
+      const isDropHere = node.is_folder && dropTargetFolder === node.path;
+      const isDropInvalid = Boolean(
+        draggingNode && node.is_folder && (draggingNode.id === node.id || isInvalidMoveTarget(draggingNode, node.path))
+      );
 
       return (
         <div key={node.id}>
           <div
             role="treeitem"
             tabIndex={0}
+            draggable={renamingId !== node.id && !isTemp}
             aria-selected={isActive}
             aria-expanded={node.is_folder ? isOpen : undefined}
             style={{ paddingLeft: `${depth * 13 + 10}px` }}
+            onDragStart={(e) => {
+              if (renamingId === node.id || isTemp) {
+                e.preventDefault();
+                return;
+              }
+              e.stopPropagation();
+              e.dataTransfer.effectAllowed = "move";
+              e.dataTransfer.setData("application/x-codz-node", node.id);
+              e.dataTransfer.setData("text/plain", node.path);
+              setDraggingNodeId(node.id);
+            }}
+            onDragEnd={() => {
+              setDraggingNodeId(null);
+              setDropTargetFolder(null);
+              setIsDragOver(false);
+            }}
+            onDragOver={(e) => {
+              if (!node.is_folder) return;
+              const isInternal =
+                Boolean(draggingNodeId) || Array.from(e.dataTransfer.types || []).includes("application/x-codz-node");
+              if (!isInternal) return;
+              e.preventDefault();
+              e.stopPropagation();
+              e.dataTransfer.dropEffect = isDropInvalid ? "none" : "move";
+              if (dropTargetFolder !== node.path) setDropTargetFolder(node.path);
+            }}
+            onDragLeave={(e) => {
+              if (!node.is_folder) return;
+              if (e.currentTarget.contains(e.relatedTarget as Node | null)) return;
+              if (dropTargetFolder === node.path) setDropTargetFolder(null);
+            }}
+            onDrop={async (e) => {
+              if (!node.is_folder) return;
+              const internalId = e.dataTransfer.getData("application/x-codz-node") || draggingNodeId;
+              if (!internalId) return;
+              e.preventDefault();
+              e.stopPropagation();
+              setDropTargetFolder(null);
+              setDraggingNodeId(null);
+              setIsDragOver(false);
+              const dragged = nodes.find((n) => n.id === internalId);
+              if (!dragged) return;
+              if (isInvalidMoveTarget(dragged, node.path) || dragged.id === node.id) {
+                setMoveError("Cannot move a folder into itself or one of its subfolders.");
+                return;
+              }
+              await attemptMove(dragged, node.path);
+            }}
             onContextMenu={(e) => {
               e.preventDefault();
               e.stopPropagation();
@@ -348,14 +522,18 @@ export const FileTree: React.FC<FileTreeProps> = ({
               }
             }}
             className={`group flex items-center justify-between pr-2 py-1.5 text-xs cursor-pointer rounded-lg mx-1.5 transition-all duration-100 ${
-              isActive
+              isDropHere
+                ? isDropInvalid
+                  ? "bg-destructive/15 ring-1 ring-destructive/60 border-l-2 border-destructive"
+                  : "bg-primary/25 ring-1 ring-primary border-l-2 border-primary"
+                : isActive
                 ? isDark
                   ? "bg-primary/15 text-primary font-medium border-l-2 border-primary"
                   : "bg-primary text-primary-foreground font-medium border-l-2 border-primary"
                 : isDark
                 ? "text-foreground hover:bg-card/[0.05] hover:text-foreground border-l-2 border-transparent"
                 : "text-foreground hover:bg-secondary/70 border-l-2 border-transparent"
-            }`}
+            } ${draggingNodeId === node.id ? "opacity-50" : ""}`}
           >
             <div className="flex items-center gap-1.5 min-w-0 flex-1">
               {node.is_folder ? (
@@ -399,7 +577,13 @@ export const FileTree: React.FC<FileTreeProps> = ({
                 <span className="truncate">{node.name}</span>
               )}
 
-              {isEntry && (
+              {isTemp && (
+                <span className="ml-1 inline-flex items-center gap-0.5 text-[9px] font-medium text-warning shrink-0">
+                  <Loader2 className="h-2.5 w-2.5 animate-spin" />
+                  Creating
+                </span>
+              )}
+              {isEntry && !isTemp && (
                 <span
                   title="Default entry file"
                   className={`ml-1 rounded-full border px-1.5 py-0 text-[9px] font-semibold uppercase shrink-0 ${
@@ -413,7 +597,7 @@ export const FileTree: React.FC<FileTreeProps> = ({
               )}
             </div>
 
-            {renamingId !== node.id && (
+            {renamingId !== node.id && !isTemp && (
               <div role="group" aria-label={`Actions for ${node.name}`} className="hidden group-hover:flex items-center gap-0.5 shrink-0 ml-1">
                 {node.is_folder && (
                   <>
@@ -445,6 +629,15 @@ export const FileTree: React.FC<FileTreeProps> = ({
                     <PlayCircle className="h-3.5 w-3.5" />
                   </button>
                 )}
+                <button
+                  type="button"
+                  title="Move"
+                  aria-label={`Move ${node.name}`}
+                  onClick={(event) => { event.stopPropagation(); openMoveDialog(node); }}
+                  className="p-0.5 rounded hover:bg-card/10 text-muted-foreground hover:text-foreground"
+                >
+                  <FolderInput className="h-3 w-3" />
+                </button>
                 <button
                   type="button"
                   title="Rename"
@@ -603,6 +796,15 @@ export const FileTree: React.FC<FileTreeProps> = ({
           />
         </div>
       </div>
+
+      {moveError && !moveTargetNode && (
+        <div className="mx-2 mt-2 flex items-start justify-between gap-2 rounded-lg border border-destructive/30 bg-destructive/10 px-2.5 py-1.5 text-[11px] text-destructive">
+          <span>{moveError}</span>
+          <button type="button" onClick={() => setMoveError(null)} className="font-bold hover:opacity-80">
+            ×
+          </button>
+        </div>
+      )}
 
       {uploadError && (
         <div className="mx-2 mt-2 flex items-start justify-between gap-2 rounded-lg border border-destructive/30 bg-destructive/10 px-2.5 py-1.5 text-[11px] text-destructive">
@@ -922,7 +1124,14 @@ export const FileTree: React.FC<FileTreeProps> = ({
         }`}
       >
         <span>Right-click for actions</span>
-        <span>{nodes.filter((n) => !n.is_folder).length} files{onCreateNote ? ` • ${notes.length} notes` : ""}</span>
+        <span>
+          {(() => {
+            const fc = nodes.filter((n) => !n.is_folder).length;
+            const nc = notes.length;
+            const fileLabel = `${fc} ${fc === 1 ? "file" : "files"}`;
+            return onCreateNote ? `${fileLabel} • ${nc} ${nc === 1 ? "note" : "notes"}` : fileLabel;
+          })()}
+        </span>
       </div>
 
       {/* Context Menu */}
@@ -1027,6 +1236,18 @@ export const FileTree: React.FC<FileTreeProps> = ({
                   Set as Main Entry
                 </button>
               )}
+            <button
+              type="button"
+              onClick={() => {
+                const n = ctxMenu.node;
+                setCtxMenu(null);
+                openMoveDialog(n);
+              }}
+              className="w-full text-left px-3 py-1.5 hover:bg-primary/20 flex items-center gap-2"
+            >
+              <FolderInput className="h-3.5 w-3.5 text-primary" />
+              <span>Move...</span>
+            </button>
             <button
               type="button"
               onClick={() => {
@@ -1178,6 +1399,168 @@ export const FileTree: React.FC<FileTreeProps> = ({
                   : confirmDeleteNode.is_folder
                   ? "Delete Folder"
                   : "Delete File"}
+              </button>
+            </div>
+          </div>
+        )}
+      </ModalShell>
+
+      {/* Move File / Folder Destination Picker */}
+      <ModalShell
+        isOpen={moveTargetNode !== null}
+        onClose={() => {
+          if (!movingBusy) {
+            setMoveTargetNode(null);
+            setMoveError(null);
+          }
+        }}
+        title={
+          moveTargetNode
+            ? `Move ${moveTargetNode.is_folder ? "folder" : "file"} "${moveTargetNode.name}"`
+            : "Move item"
+        }
+        maxWidth="max-w-md"
+      >
+        {moveTargetNode && (
+          <div className="space-y-3 text-xs">
+            <div className="rounded-lg border border-border bg-muted/40 px-3 py-2 space-y-1 text-[11px]">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-muted-foreground">Current path</span>
+                <span className="font-mono text-foreground truncate">{moveTargetNode.path}</span>
+              </div>
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-muted-foreground">Destination</span>
+                <span className="font-mono text-primary truncate">
+                  {moveDestFolder ? `${moveDestFolder}/${moveTargetNode.name}` : moveTargetNode.name}
+                </span>
+              </div>
+            </div>
+
+            <div className="space-y-1">
+              <label className="text-[11px] font-semibold text-muted-foreground uppercase tracking-wider">
+                Select Destination Folder
+              </label>
+              <div className="max-h-56 overflow-y-auto rounded-lg border border-border bg-background/60 p-1 space-y-0.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMoveError(null);
+                    setMoveDestFolder("");
+                  }}
+                  className={`flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left transition ${
+                    moveDestFolder === ""
+                      ? "bg-primary/20 text-primary font-medium"
+                      : "text-foreground hover:bg-muted/60"
+                  }`}
+                >
+                  <Folder className="h-3.5 w-3.5 shrink-0 text-primary" />
+                  <span>/ (Project Root)</span>
+                  {getParentFolder(moveTargetNode.path) === "" && (
+                    <span className="ml-auto text-[10px] text-muted-foreground">current</span>
+                  )}
+                </button>
+                {allFolderPaths.map((folderPath) => {
+                  const disabled =
+                    moveTargetNode.is_folder &&
+                    (folderPath === moveTargetNode.path || folderPath.startsWith(`${moveTargetNode.path}/`));
+                  const isCurrent = getParentFolder(moveTargetNode.path) === folderPath;
+                  const depth = folderPath.split("/").length;
+                  return (
+                    <button
+                      key={folderPath}
+                      type="button"
+                      disabled={disabled}
+                      onClick={() => {
+                        setMoveError(null);
+                        setMoveDestFolder(folderPath);
+                      }}
+                      style={{ paddingLeft: `${depth * 12 + 10}px` }}
+                      className={`flex w-full items-center gap-2 rounded-md pr-2.5 py-1.5 text-left transition ${
+                        disabled
+                          ? "opacity-40 cursor-not-allowed text-muted-foreground"
+                          : moveDestFolder === folderPath
+                          ? "bg-primary/20 text-primary font-medium"
+                          : "text-foreground hover:bg-muted/60"
+                      }`}
+                    >
+                      <Folder className="h-3.5 w-3.5 shrink-0 text-primary/80" />
+                      <span className="truncate">{folderPath}</span>
+                      {disabled && (
+                        <span className="ml-auto text-[10px] text-muted-foreground">invalid</span>
+                      )}
+                      {!disabled && isCurrent && (
+                        <span className="ml-auto text-[10px] text-muted-foreground">current</span>
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {moveError && (
+              <div className="rounded-lg border border-destructive/30 bg-destructive/10 px-3 py-2 text-xs text-destructive">
+                {moveError}
+              </div>
+            )}
+
+            <div className="flex justify-end gap-2 pt-1">
+              <button
+                type="button"
+                disabled={movingBusy}
+                onClick={() => {
+                  setMoveTargetNode(null);
+                  setMoveError(null);
+                }}
+                className="rounded-lg px-3 py-1.5 text-xs text-muted-foreground hover:text-foreground disabled:opacity-50"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={movingBusy || moveDestFolder === getParentFolder(moveTargetNode.path)}
+                onClick={() => void attemptMove(moveTargetNode, moveDestFolder)}
+                className="rounded-lg bg-primary px-3.5 py-1.5 text-xs font-semibold text-primary-foreground hover:bg-primary/90 disabled:opacity-50"
+              >
+                {movingBusy ? "Moving..." : "Move Here"}
+              </button>
+            </div>
+          </div>
+        )}
+      </ModalShell>
+
+      {/* Overwrite Conflict Confirmation */}
+      <ModalShell
+        isOpen={conflictPrompt !== null}
+        onClose={() => {
+          if (!movingBusy) setConflictPrompt(null);
+        }}
+        title="File already exists in destination"
+        maxWidth="max-w-sm"
+      >
+        {conflictPrompt && (
+          <div className="space-y-3 text-xs">
+            <p className="text-muted-foreground leading-relaxed">
+              A file already exists at{" "}
+              <span className="font-mono text-foreground">{conflictPrompt.targetPath}</span>.
+              Do you want to replace it with{" "}
+              <span className="font-mono text-foreground">{conflictPrompt.node.path}</span>?
+            </p>
+            <div className="flex justify-end gap-2 pt-1">
+              <button
+                type="button"
+                disabled={movingBusy}
+                onClick={() => setConflictPrompt(null)}
+                className="rounded-lg px-3 py-1.5 text-xs text-muted-foreground hover:text-foreground disabled:opacity-50"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={movingBusy}
+                onClick={() => void attemptMove(conflictPrompt.node, conflictPrompt.destFolder, true)}
+                className="rounded-lg bg-warning px-3.5 py-1.5 text-xs font-semibold text-black hover:bg-warning/90 disabled:opacity-50"
+              >
+                {movingBusy ? "Replacing..." : "Replace File"}
               </button>
             </div>
           </div>

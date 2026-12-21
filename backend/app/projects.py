@@ -173,10 +173,15 @@ def _serialize_nodes(
     nodes: list[FileNode],
     *,
     overrides: dict[str, str] | None = None,
+    skip_storage_reads: bool = False,
 ) -> list[FileNodeOut]:
     ordered = sorted(nodes, key=lambda n: (not n.is_folder, n.path.lower()))
     overrides = overrides or {}
-    to_fetch = [n for n in ordered if not n.is_folder and n.id not in overrides and n.object_key]
+    to_fetch = (
+        []
+        if skip_storage_reads
+        else [n for n in ordered if not n.is_folder and n.id not in overrides and n.object_key]
+    )
 
     fetched: dict[str, str] = {}
     if len(to_fetch) == 1:
@@ -195,6 +200,8 @@ def _serialize_nodes(
             content = ""
         elif n.id in overrides:
             content = overrides[n.id]
+        elif skip_storage_reads:
+            content = ""
         elif n.object_key:
             content = fetched[n.id]
         elif is_doc:
@@ -252,9 +259,10 @@ def normalize_rel_path(raw: str) -> str:
     return "/".join(parts)
 
 
-def ensure_parent_folders(db: Session, project_id: str, path: str) -> None:
-    """Create missing intermediate folder FileNodes for a nested path."""
+def ensure_parent_folders(db: Session, project_id: str, path: str) -> list[FileNode]:
+    """Create missing intermediate folder FileNodes for a nested path and return newly created nodes."""
     parts = path.split("/")
+    created: list[FileNode] = []
     for i in range(1, len(parts)):
         folder_path = "/".join(parts[:i])
         existing = (
@@ -269,15 +277,17 @@ def ensure_parent_folders(db: Session, project_id: str, path: str) -> None:
                     detail=f"Cannot create inside file '{folder_path}'",
                 )
         else:
-            db.add(
-                FileNode(
-                    project_id=project_id,
-                    path=folder_path,
-                    name=parts[i - 1],
-                    is_folder=True,
-                    content="",
-                )
+            folder_node = FileNode(
+                id=new_uuid(),
+                project_id=project_id,
+                path=folder_path,
+                name=parts[i - 1],
+                is_folder=True,
+                content="",
             )
+            db.add(folder_node)
+            created.append(folder_node)
+    return created
 
 
 def get_owned_project(db: Session, project_id: str, user: User, *, include_deleted: bool = False) -> Project:
@@ -842,6 +852,7 @@ def delete_project(
 def create_node(
     project_id: str,
     body: CreateNodeRequest,
+    changed_only: bool = Query(default=False),
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
@@ -856,7 +867,7 @@ def create_node(
     if existing:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=f"'{norm_path}' already exists")
 
-    ensure_parent_folders(db, project.id, norm_path)
+    created_folders = ensure_parent_folders(db, project.id, norm_path)
     storage = get_storage_backend()
 
     node = FileNode(
@@ -884,6 +895,10 @@ def create_node(
             project.id,
         )
         db.commit()
+        if changed_only:
+            db.refresh(node)
+            for cf in created_folders:
+                db.refresh(cf)
     except StorageError as exc:
         db.rollback()
         _rollback_new_keys(storage, new_keys)
@@ -892,6 +907,9 @@ def create_node(
         db.rollback()
         _rollback_new_keys(storage, new_keys)
         raise
+
+    if changed_only:
+        return _serialize_nodes(storage, current_user.id, [*created_folders, node], overrides=overrides, skip_storage_reads=True)
 
     all_nodes = db.query(FileNode).filter(FileNode.project_id == project.id).all()
     return _serialize_nodes(storage, current_user.id, all_nodes, overrides=overrides)
@@ -997,6 +1015,7 @@ def update_node(
     project_id: str,
     node_id: str,
     body: UpdateNodeRequest,
+    changed_only: bool = Query(default=False),
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
@@ -1006,12 +1025,17 @@ def update_node(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="File or folder not found")
 
     now = datetime.now(timezone.utc)
+    changed_nodes: list[FileNode] = [node]
+    overwritten_keys_to_delete: list[str] = []
 
     if body.new_path is not None:
         new_path = normalize_rel_path(body.new_path)
         if new_path != node.path:
             if node.is_folder and new_path.startswith(node.path + "/"):
-                raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Cannot move a folder into itself")
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="Cannot move a folder into itself or its subfolder",
+                )
 
             conflict = (
                 db.query(FileNode)
@@ -1019,16 +1043,32 @@ def update_node(
                 .first()
             )
             if conflict:
-                raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=f"'{new_path}' already exists")
+                if body.overwrite and not node.is_folder and not conflict.is_folder:
+                    # Confirmed file overwrite: keep moved file's id, content, and S3 object key intact.
+                    if conflict.object_key:
+                        overwritten_keys_to_delete.append(conflict.object_key)
+                    if project.entry_file == conflict.path:
+                        project.entry_file = new_path
+                    db.delete(conflict)
+                    db.flush()
+                else:
+                    raise HTTPException(
+                        status_code=status.HTTP_409_CONFLICT,
+                        detail=f"'{new_path}' already exists",
+                    )
 
+            descendants: list[FileNode] = []
             if node.is_folder:
-                # Check if any descendant path would collide after moving
+                old_prefix = node.path
+                like_pattern = f"{_escape_like_prefix(old_prefix)}/%"
                 descendants = (
                     db.query(FileNode)
-                    .filter(FileNode.project_id == project.id, FileNode.path.like(f"{node.path}/%"))
+                    .filter(
+                        FileNode.project_id == project.id,
+                        FileNode.path.like(like_pattern, escape="\\"),
+                    )
                     .all()
                 )
-                old_prefix = node.path
                 proposed = {new_path + d.path[len(old_prefix):] for d in descendants}
                 existing_paths = {
                     n.path
@@ -1036,20 +1076,20 @@ def update_node(
                     if n.path != old_prefix and not n.path.startswith(old_prefix + "/")
                 }
                 if proposed & existing_paths:
-                    raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Destination folder has conflicting paths")
+                    raise HTTPException(
+                        status_code=status.HTTP_409_CONFLICT,
+                        detail="Destination folder has conflicting paths",
+                    )
 
-            ensure_parent_folders(db, project.id, new_path)
+            created_folders = ensure_parent_folders(db, project.id, new_path)
+            changed_nodes.extend(created_folders)
             old_path = node.path
 
             if node.is_folder:
-                descendants = (
-                    db.query(FileNode)
-                    .filter(FileNode.project_id == project.id, FileNode.path.like(f"{old_path}/%"))
-                    .all()
-                )
                 for desc in descendants:
                     desc.path = new_path + desc.path[len(old_path):]
                     desc.updated_at = now
+                changed_nodes.extend(descendants)
                 if project.entry_file.startswith(old_path + "/"):
                     project.entry_file = new_path + project.entry_file[len(old_path):]
             else:
@@ -1059,7 +1099,7 @@ def update_node(
             node.path = new_path
             node.name = PurePosixPath(new_path).name
             node.updated_at = now
-            log_activity(db, current_user.id, "node_renamed", f"Renamed '{old_path}' -> '{new_path}'", project.id)
+            log_activity(db, current_user.id, "node_renamed", f"Moved/renamed '{old_path}' -> '{new_path}'", project.id)
 
     storage = get_storage_backend()
     overrides: dict[str, str] = {}
@@ -1075,7 +1115,6 @@ def update_node(
             raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=f"Could not save file to storage: {exc}")
         node.updated_at = now
         overrides[node.id] = ser
-        # Avoid flooding activity log on every autosave keystroke; log at most once per 60s per file or rely on recent activity
         log_activity(db, current_user.id, "file_saved", f"Saved '{node.path}' in {project.name}", project.id)
 
     project.updated_at = now
@@ -1085,6 +1124,24 @@ def update_node(
         db.rollback()
         _rollback_new_keys(storage, new_keys)
         raise
+
+    # Purge overwritten target objects only AFTER SQLite commit succeeds (never lose the moved file)
+    for old_key in overwritten_keys_to_delete:
+        try:
+            _assert_owned_object_key(current_user.id, project.id, old_key)
+            storage.delete(old_key)
+        except Exception as exc:
+            logger.warning("Failed deleting overwritten object key=%s: %s", old_key, type(exc).__name__)
+
+    if changed_only:
+        unique_changed = list({n.id: n for n in changed_nodes}.values())
+        return _serialize_nodes(
+            storage,
+            current_user.id,
+            unique_changed,
+            overrides=overrides,
+            skip_storage_reads=True,
+        )
 
     all_nodes = db.query(FileNode).filter(FileNode.project_id == project.id).all()
     return _serialize_nodes(storage, current_user.id, all_nodes, overrides=overrides)
@@ -1103,6 +1160,7 @@ def delete_node(
     project_id: str,
     node_id: str,
     request: Request,
+    changed_only: bool = Query(default=False),
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
@@ -1169,6 +1227,8 @@ def delete_node(
         except Exception as exc:
             logger.warning("Failed deleting object key=%s after node removal: %s", obj_key, type(exc).__name__)
 
+    if changed_only:
+        return []
     return _serialize_nodes(storage, current_user.id, remaining_nodes)
 
 

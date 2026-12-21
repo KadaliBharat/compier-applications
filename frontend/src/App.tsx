@@ -15,6 +15,7 @@ import { isNoteTabPath, useProjectNotes } from "./useProjectNotes";
 import { useWorkspaceFiles } from "./useWorkspaceFiles";
 import type { PendingSaveEntry } from "./useWorkspaceFiles";
 import { GUEST_STORAGE_KEY, LAST_PROJECT_KEY, PREFS_KEY, loadGuestProjects, loadPrefs } from "./workspaceStorage";
+import { loadTabsState, saveTabsState } from "./utils/editorViewState";
 import { AuthProviders, Language, Project, User } from "./types";
 
 export default function App() {
@@ -183,13 +184,36 @@ export default function App() {
 
   const {
     flushPendingSaves, handleEditorChange, handleManualSave, handleSelectFile, handleCloseTab,
-    handleCreateNode, handleBulkUpload, handleRenameNode, handleDeleteNode, handleSetEntryFile,
+    handleCreateNode, handleBulkUpload, handleRenameNode, handleMoveNode, handleDeleteNode, handleSetEntryFile,
     handleNotesChange, handleDownloadNode, handleDownloadZip,
   } = useWorkspaceFiles({
     activeProject, activeFileNode, activeFilePath, openTabs, projects, user,
     pendingSavesRef, fileTimersRef, notesTimerRef, setProjects, setDirtyPaths,
     setSaveState, setLastSavedAt, setActiveFilePath, setOpenTabs, setMobilePane, showToast,
   });
+
+  // Restore saved guest open tabs & active file on first load (and persist tab state per user & project)
+  const guestTabsRestoredRef = useRef(false);
+  useEffect(() => {
+    if (guestTabsRestoredRef.current || user || !activeProject?.id) return;
+    guestTabsRestoredRef.current = true;
+    const saved = loadTabsState(undefined, activeProject.id);
+    if (!saved) return;
+    const files = (activeProject.nodes || []).filter((n) => !n.is_folder);
+    const valid = saved.openTabs.filter((t) => isNoteTabPath(t) || files.some((f) => f.path === t));
+    if (valid.length > 0) setOpenTabs(valid);
+    const activeValid =
+      saved.activeFilePath && (isNoteTabPath(saved.activeFilePath) || files.some((f) => f.path === saved.activeFilePath))
+        ? saved.activeFilePath
+        : null;
+    if (activeValid) setActiveFilePath(activeValid);
+  }, [activeProject, user]);
+
+  useEffect(() => {
+    if (!activeProject?.id || !authChecked) return;
+    if (openTabs.length === 0 && !activeFilePath) return;
+    saveTabsState(user?.id, activeProject.id, { openTabs, activeFilePath });
+  }, [activeProject?.id, authChecked, user?.id, openTabs, activeFilePath]);
 
   const workspaceMode: "code" | "notes" = isNoteTabPath(activeFilePath) ? "notes" : "code";
   const lastCodeFilePathRef = useRef<string | null>(null);
@@ -563,6 +587,7 @@ export default function App() {
       />
 
       <WorkspaceBody
+        userId={user?.id}
         activeProject={activeProject} activeFileNode={activeFileNode} activeFilePath={activeFilePath}
         openTabs={openTabs} dirtyPaths={dirtyPaths} isDark={isDark} leftWidth={leftWidth}
         rightWidth={rightWidth} bottomHeight={bottomHeight} consoleDock={consoleDock}
@@ -585,6 +610,7 @@ export default function App() {
         setActiveFilePath={setActiveFilePath} setWordWrap={setWordWrap} setConsoleCollapsed={setConsoleCollapsed}
         setConsoleDock={setConsoleDock} setStdinPreset={setStdinPreset} handleSelectFile={handleSelectFile}
         handleCreateNode={handleCreateNode} handleBulkUpload={handleBulkUpload} handleRenameNode={handleRenameNode}
+        handleMoveNode={handleMoveNode}
         handleDeleteNode={handleDeleteNode} handleSetEntryFile={handleSetEntryFile} handleDownloadZip={handleDownloadZip}
         handleDownloadNode={handleDownloadNode} handleCloseTab={handleCloseTab} handleEditorChange={handleEditorChange}
         handleManualSave={handleManualSave} handleEditorMount={handleEditorMount}

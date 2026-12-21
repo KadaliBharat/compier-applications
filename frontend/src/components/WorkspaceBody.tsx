@@ -1,3 +1,4 @@
+import { useEffect, useRef } from "react";
 import type { Dispatch, MouseEvent, SetStateAction } from "react";
 import Editor, { type OnMount } from "@monaco-editor/react";
 import { Code2, Terminal, WrapText, X } from "lucide-react";
@@ -5,6 +6,7 @@ import { ConsolePanel } from "./ConsolePanel";
 import { FileTree, type BulkUploadItem } from "./FileTree";
 import { LegacyDocxCard } from "./LegacyDocxCard";
 import { RebodocsNotesEditor } from "./RebodocsNotesEditor";
+import { getViewStateForFile, saveViewStateForFile } from "../utils/editorViewState";
 import { isDocxPath } from "../utils/legacyDocx";
 import { extractNoteId, isNoteTabPath } from "../useProjectNotes";
 import { getMonacoLanguage } from "../workspaceStorage";
@@ -12,6 +14,7 @@ import { cssVariables } from "../workspaceStyles";
 import type { ConsoleChunk, FileNode, Language, NoteDocument, NoteSummary, Project } from "../types";
 
 interface WorkspaceBodyProps {
+  userId?: string;
   activeProject: Project | undefined; activeFileNode: FileNode | null; activeFilePath: string | null;
   openTabs: string[]; dirtyPaths: Record<string, boolean>; isDark: boolean; leftWidth: number;
   rightWidth: number; bottomHeight: number; consoleDock: "right" | "bottom"; consoleCollapsed: boolean;
@@ -49,7 +52,9 @@ interface WorkspaceBodyProps {
   setConsoleCollapsed: Dispatch<SetStateAction<boolean>>; setConsoleDock: Dispatch<SetStateAction<"right" | "bottom">>;
   setStdinPreset: Dispatch<SetStateAction<string>>;
   handleSelectFile: (path: string) => void; handleCreateNode: (path: string, folder: boolean, content?: string) => Promise<void>;
-  handleBulkUpload: (items: BulkUploadItem[]) => Promise<void>; handleRenameNode: (node: FileNode, path: string) => Promise<void>;
+  handleBulkUpload: (items: BulkUploadItem[]) => Promise<void>;
+  handleRenameNode: (node: FileNode, path: string, overwrite?: boolean) => Promise<void>;
+  handleMoveNode: (node: FileNode, destFolderPath: string, overwrite?: boolean) => Promise<void>;
   handleDeleteNode: (node: FileNode) => Promise<void>; handleSetEntryFile: (path: string) => Promise<void>;
   handleDownloadZip: () => Promise<void>; handleDownloadNode: (node: FileNode) => Promise<void>;
   handleCloseTab: (path: string, event: MouseEvent) => void;
@@ -62,21 +67,171 @@ interface WorkspaceBodyProps {
 }
 
 export function WorkspaceBody(props: WorkspaceBodyProps) {
-  const { activeProject, activeFileNode, activeFilePath, openTabs, dirtyPaths, isDark, leftWidth,
+  const { userId, activeProject, activeFileNode, activeFilePath, openTabs, dirtyPaths, isDark, leftWidth,
     rightWidth, bottomHeight, consoleDock, consoleCollapsed, wordWrap, mobilePane, sidebarCollapsed,
     saveState, isAuthenticated, authorName, notes, activeNote, noteLoading, noteSearch, noteSaveState,
     setNoteSearch, resolveNoteTitle, handleSelectNote, handleCreateNote, handleSaveNoteDocx,
     handleNoteDirtyChange, registerNoteSaveTrigger, handleImportDocxNote, handleDownloadNoteDocx,
     handleMigrateLegacyNote, handleDownloadNoteBackup,
     handleRenameNote, handleDuplicateNote, handleDeleteNote, handleConvertDocxToNote, onNoteError, onSwitchToCodeMode,
-    runState, consoleChunks, exitInfo, stdinPreset, runTarget, fontSize, setActiveFilePath,
+    runState, consoleChunks, exitInfo, stdinPreset, runTarget, fontSize,
     setWordWrap, setConsoleCollapsed, setConsoleDock, setStdinPreset, handleSelectFile,
-    handleCreateNode, handleBulkUpload, handleRenameNode, handleDeleteNode, handleSetEntryFile,
+    handleCreateNode, handleBulkUpload, handleRenameNode, handleMoveNode, handleDeleteNode, handleSetEntryFile,
     handleDownloadZip, handleDownloadNode, handleCloseTab, handleEditorChange,
     handleManualSave, handleEditorMount, startResizeLeft,
     startResizeRight, startResizeBottom, handleStop, handleNotesChange, handleSendInteractiveInput,
     handleSendEof, clearConsole } = props;
   const isNotesMode = isNoteTabPath(activeFilePath);
+  const monacoEditorRef = useRef<Parameters<OnMount>[0] | null>(null);
+  const viewStatesMemRef = useRef<Map<string, unknown>>(new Map());
+  const isRestoringViewRef = useRef(false);
+  const viewSaveTimerRef = useRef<number | null>(null);
+  const latestScopeRef = useRef<{ userId?: string; projectId?: string }>({ userId, projectId: activeProject?.id });
+  latestScopeRef.current = { userId, projectId: activeProject?.id };
+
+  const parseModelFilePath = (uriStr: string, projectId: string): string | null => {
+    try {
+      const parsed = new URL(uriStr);
+      const rawPath = decodeURIComponent(parsed.pathname).replace(/^\/+/, "");
+      const prefix = `${projectId}/`;
+      return rawPath.startsWith(prefix) ? rawPath.slice(prefix.length) : rawPath || null;
+    } catch {
+      const marker = `/${projectId}/`;
+      const idx = uriStr.indexOf(marker);
+      return idx >= 0 ? decodeURIComponent(uriStr.slice(idx + marker.length)) : null;
+    }
+  };
+
+  const saveCurrentModelViewState = () => {
+    const editor = monacoEditorRef.current;
+    const projectId = latestScopeRef.current.projectId;
+    if (!editor || !projectId || isRestoringViewRef.current) return;
+    try {
+      const model = editor.getModel();
+      if (!model) return;
+      const uriKey = model.uri.toString();
+      const state = editor.saveViewState();
+      if (!state) return;
+      viewStatesMemRef.current.set(uriKey, state);
+      const filePath = parseModelFilePath(uriKey, projectId);
+      if (filePath) {
+        if (viewSaveTimerRef.current) window.clearTimeout(viewSaveTimerRef.current);
+        const uid = latestScopeRef.current.userId;
+        viewSaveTimerRef.current = window.setTimeout(() => {
+          saveViewStateForFile(uid, projectId, filePath, state);
+        }, 120);
+      }
+    } catch {
+      // Editor may be mid-disposal during unmount
+    }
+  };
+
+  const restoreModelViewState = (editor: Parameters<OnMount>[0], uriKey: string) => {
+    const projectId = latestScopeRef.current.projectId;
+    const uid = latestScopeRef.current.userId;
+    if (!projectId) return;
+    const filePath = parseModelFilePath(uriKey, projectId);
+    const saved =
+      viewStatesMemRef.current.get(uriKey) ??
+      (filePath ? getViewStateForFile(uid, projectId, filePath) : null);
+    if (!saved) return;
+    isRestoringViewRef.current = true;
+    try {
+      editor.restoreViewState(saved as Parameters<typeof editor.restoreViewState>[0]);
+    } catch {
+      // Ignore stale serialized view states
+    } finally {
+      // Keep guard active through Monaco's synchronous scroll/cursor event emissions
+      window.setTimeout(() => {
+        isRestoringViewRef.current = false;
+      }, 0);
+    }
+  };
+
+  // Capture view state before switching away to another file or Note
+  const selectFilePreservingView = (path: string) => {
+    if (path !== activeFilePath) {
+      saveCurrentModelViewState();
+    }
+    handleSelectFile(path);
+  };
+
+  // Restore cursor, selection, and scroll position on file change (WITHOUT overwriting outgoing model state!)
+  useEffect(() => {
+    const editor = monacoEditorRef.current;
+    if (!editor || !activeProject?.id || !activeFileNode?.path || isNotesMode || isDocxPath(activeFileNode.path)) {
+      return;
+    }
+    const raf = window.requestAnimationFrame(() => {
+      const model = editor.getModel();
+      if (!model) return;
+      restoreModelViewState(editor, model.uri.toString());
+    });
+    return () => {
+      window.cancelAnimationFrame(raf);
+    };
+  }, [activeProject?.id, activeFileNode?.path, isNotesMode, userId]);
+
+  useEffect(() => {
+    return () => {
+      if (viewSaveTimerRef.current) window.clearTimeout(viewSaveTimerRef.current);
+      // Persist latest captured state synchronously if unmounting while switching to Notes
+      const editor = monacoEditorRef.current;
+      const projectId = latestScopeRef.current.projectId;
+      if (editor && projectId && !isRestoringViewRef.current) {
+        try {
+          const model = editor.getModel();
+          if (model) {
+            const uriKey = model.uri.toString();
+            const state = editor.saveViewState();
+            if (state) {
+              viewStatesMemRef.current.set(uriKey, state);
+              const fp = parseModelFilePath(uriKey, projectId);
+              if (fp) saveViewStateForFile(latestScopeRef.current.userId, projectId, fp, state);
+            }
+          }
+        } catch {
+          // ignore
+        }
+      }
+    };
+  }, []);
+
+  const wrappedEditorMount: OnMount = (editor, monaco) => {
+    monacoEditorRef.current = editor;
+    handleEditorMount(editor, monaco);
+
+    // Save synchronously in memory keyed by actual Monaco model URI (never a lagged React ref)
+    editor.onDidChangeCursorPosition(saveCurrentModelViewState);
+    editor.onDidChangeCursorSelection(saveCurrentModelViewState);
+    editor.onDidScrollChange(saveCurrentModelViewState);
+
+    // Restore whenever Monaco switches models (tab click, explorer click, or file create)
+    editor.onDidChangeModel((ev) => {
+      const newUrl = ev.newModelUrl?.toString();
+      if (!newUrl) return;
+      isRestoringViewRef.current = true;
+      window.requestAnimationFrame(() => {
+        restoreModelViewState(editor, newUrl);
+        window.setTimeout(() => {
+          isRestoringViewRef.current = false;
+        }, 0);
+      });
+    });
+
+    // Restore immediately on initial mount / returning from Notes mode
+    const initialModel = editor.getModel();
+    if (initialModel) {
+      isRestoringViewRef.current = true;
+      window.requestAnimationFrame(() => {
+        restoreModelViewState(editor, initialModel.uri.toString());
+        window.setTimeout(() => {
+          isRestoringViewRef.current = false;
+        }, 0);
+      });
+    }
+  };
+
   return (
       <div className="flex flex-1 min-h-0 overflow-hidden">
         {/* Left Explorer */}
@@ -89,15 +244,17 @@ export function WorkspaceBody(props: WorkspaceBodyProps) {
           >
             <div className="w-full h-full">
               <FileTree
+                userId={userId}
                 projectId={activeProject?.id}
                 projectName={activeProject?.name}
                 nodes={activeProject?.nodes || []}
                 activePath={activeFilePath}
                 entryFile={activeProject?.entry_file || ""}
-                onSelectFile={handleSelectFile}
+                onSelectFile={selectFilePreservingView}
                 onCreateNode={handleCreateNode}
                 onBulkUpload={handleBulkUpload}
                 onRenameNode={handleRenameNode}
+                onMoveNode={handleMoveNode}
                 onDeleteNode={handleDeleteNode}
                 onSetEntryFile={handleSetEntryFile}
                 onDownloadZip={handleDownloadZip}
@@ -148,9 +305,18 @@ export function WorkspaceBody(props: WorkspaceBodyProps) {
               return (
                 <div
                   key={tabPath}
-                  onClick={() => setActiveFilePath(tabPath)}
+                  onClick={() => {
+                    if (tabPath === activeFilePath) return;
+                    selectFilePreservingView(tabPath);
+                  }}
                   role="button" tabIndex={0}
-                  onKeyDown={(event) => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); setActiveFilePath(tabPath); } }}
+                  onKeyDown={(event) => {
+                    if (event.key === "Enter" || event.key === " ") {
+                      event.preventDefault();
+                      if (tabPath === activeFilePath) return;
+                      selectFilePreservingView(tabPath);
+                    }
+                  }}
                   title={isNoteTab ? `Note: ${name}` : tabPath}
                   className={`group flex items-center gap-2 px-3.5 py-2 text-xs border-r cursor-pointer shrink-0 transition ${
                     active
@@ -260,12 +426,14 @@ export function WorkspaceBody(props: WorkspaceBodyProps) {
               ) : (
                 <Editor
                   height="100%"
-                  path={activeFileNode.path}
+                  path={`${activeProject?.id || "guest"}/${activeFileNode.path}`}
                   language={getMonacoLanguage(activeFileNode.path)}
                   value={activeFileNode.content}
+                  keepCurrentModel={true}
+                  saveViewState={false}
                   theme={isDark ? "codz-dark" : "light"}
                   onChange={handleEditorChange}
-                  onMount={handleEditorMount}
+                  onMount={wrappedEditorMount}
                   options={{
                     fontSize,
                     fontFamily: "'JetBrains Mono', 'Fira Code', monospace",

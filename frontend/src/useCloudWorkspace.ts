@@ -5,6 +5,7 @@ import type { AdminTab } from "./components/AdminDashboard";
 import type { PendingSaveEntry } from "./useWorkspaceFiles";
 import type { AuthProviders, Language, Project, User } from "./types";
 import { LAST_PROJECT_KEY, loadGuestProjects } from "./workspaceStorage";
+import { loadTabsState } from "./utils/editorViewState";
 
 type SaveState = "saved" | "saving" | "unsaved" | "error";
 type ViewMode = "ide" | "projects" | "dashboard" | "admin";
@@ -59,9 +60,20 @@ export function useCloudWorkspace(options: CloudWorkspaceOptions) {
       const full = await api.getProject(targetMeta.id);
       setProjects(list.map((project) => project.id === full.id ? full : project));
       setActiveProjectId(full.id);
-      const firstFile = (full.nodes || []).find((node) => !node.is_folder && node.path === full.entry_file)?.path
-        || (full.nodes || []).find((node) => !node.is_folder)?.path || null;
-      setOpenTabs(firstFile ? [firstFile] : []);
+      const files = (full.nodes || []).filter((node) => !node.is_folder);
+      const savedTabs = loadTabsState(me.id, full.id);
+      const validSavedTabs = savedTabs
+        ? savedTabs.openTabs.filter((t) => t.startsWith("note:") || files.some((f) => f.path === t))
+        : [];
+      const savedActiveValid = savedTabs?.activeFilePath
+        && (savedTabs.activeFilePath.startsWith("note:") || files.some((f) => f.path === savedTabs.activeFilePath))
+        ? savedTabs.activeFilePath
+        : null;
+      const firstFile = savedActiveValid
+        || validSavedTabs[validSavedTabs.length - 1]
+        || files.find((node) => node.path === full.entry_file)?.path
+        || files[0]?.path || null;
+      setOpenTabs(validSavedTabs.length > 0 ? validSavedTabs : (firstFile ? [firstFile] : []));
       setActiveFilePath(firstFile);
       setDirtyPaths({});
       setSaveState("saved");
@@ -126,9 +138,20 @@ export function useCloudWorkspace(options: CloudWorkspaceOptions) {
       try {
         const full = await api.getProject(projectId);
         setProjects((previous) => previous.map((project) => project.id === full.id ? full : project));
-        const firstFile = (full.nodes || []).find((node) => !node.is_folder && node.path === full.entry_file)?.path
-          || (full.nodes || []).find((node) => !node.is_folder)?.path || null;
-        setOpenTabs(firstFile ? [firstFile] : []);
+        const files = (full.nodes || []).filter((node) => !node.is_folder);
+        const savedTabs = loadTabsState(user.id, full.id);
+        const validSavedTabs = savedTabs
+          ? savedTabs.openTabs.filter((t) => t.startsWith("note:") || files.some((f) => f.path === t))
+          : [];
+        const savedActiveValid = savedTabs?.activeFilePath
+          && (savedTabs.activeFilePath.startsWith("note:") || files.some((f) => f.path === savedTabs.activeFilePath))
+          ? savedTabs.activeFilePath
+          : null;
+        const firstFile = savedActiveValid
+          || validSavedTabs[validSavedTabs.length - 1]
+          || files.find((node) => node.path === full.entry_file)?.path
+          || files[0]?.path || null;
+        setOpenTabs(validSavedTabs.length > 0 ? validSavedTabs : (firstFile ? [firstFile] : []));
         setActiveFilePath(firstFile);
         setSaveState("saved");
       } catch (error) {
@@ -137,9 +160,20 @@ export function useCloudWorkspace(options: CloudWorkspaceOptions) {
     } else {
       const target = projects.find((project) => project.id === projectId);
       if (target) {
-        const firstFile = (target.nodes || []).find((node) => !node.is_folder && node.path === target.entry_file)?.path
-          || (target.nodes || []).find((node) => !node.is_folder)?.path || null;
-        setOpenTabs(firstFile ? [firstFile] : []);
+        const files = (target.nodes || []).filter((node) => !node.is_folder);
+        const savedTabs = loadTabsState(undefined, target.id);
+        const validSavedTabs = savedTabs
+          ? savedTabs.openTabs.filter((t) => t.startsWith("note:") || files.some((f) => f.path === t))
+          : [];
+        const savedActiveValid = savedTabs?.activeFilePath
+          && (savedTabs.activeFilePath.startsWith("note:") || files.some((f) => f.path === savedTabs.activeFilePath))
+          ? savedTabs.activeFilePath
+          : null;
+        const firstFile = savedActiveValid
+          || validSavedTabs[validSavedTabs.length - 1]
+          || files.find((node) => node.path === target.entry_file)?.path
+          || files[0]?.path || null;
+        setOpenTabs(validSavedTabs.length > 0 ? validSavedTabs : (firstFile ? [firstFile] : []));
         setActiveFilePath(firstFile);
       }
     }

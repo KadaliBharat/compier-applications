@@ -1,10 +1,14 @@
-import { useCallback } from "react";
+import { useCallback, useRef } from "react";
 import type { Dispatch, MouseEvent, MutableRefObject, SetStateAction } from "react";
 import JSZip from "jszip";
 import { api } from "./api";
 import type { BulkUploadItem } from "./components/FileTree";
 import { newFileStarter } from "./starterTemplates";
 import type { FileNode, Project, User } from "./types";
+import {
+  migrateExplorerPaths,
+  migrateViewStatePaths,
+} from "./utils/editorViewState";
 import {
   DOCX_MIME,
   dataUriToUint8Array,
@@ -49,16 +53,23 @@ export function useWorkspaceFiles(options: WorkspaceFileOptions) {
     setSaveState, setLastSavedAt, setActiveFilePath, setOpenTabs, setMobilePane, showToast,
   } = options;
 
+  // Prevent duplicate creates from rapid clicks / Enter+Blur races
+  const creatingInFlightRef = useRef<Set<string>>(new Set());
+  // Track edits typed on an optimistic temp node while its POST is still in flight
+  const tempEditsRef = useRef<Map<string, string>>(new Map());
+
   const flushPendingSaves = useCallback(async () => {
     for (const timerId of fileTimersRef.current.values()) window.clearTimeout(timerId);
     fileTimersRef.current.clear();
-    const entries = Array.from(pendingSavesRef.current.entries());
+    const entries = Array.from(pendingSavesRef.current.entries()).filter(
+      ([, item]) => !item.nodeId.startsWith("temp-")
+    );
     if (entries.length === 0 || !user) return;
     setSaveState("saving");
     let anyFailed = false;
     for (const [key, item] of entries) {
       try {
-        await api.updateNode(item.projectId, item.nodeId, { content: item.content });
+        await api.updateNode(item.projectId, item.nodeId, { content: item.content }, { changedOnly: true });
         pendingSavesRef.current.delete(key);
         setDirtyPaths((paths) => ({ ...paths, [item.path]: false }));
       } catch {
@@ -75,6 +86,7 @@ export function useWorkspaceFiles(options: WorkspaceFileOptions) {
   }, [fileTimersRef, pendingSavesRef, setDirtyPaths, setLastSavedAt, setSaveState, showToast, user]);
 
   const persistSingleEntry = useCallback(async (key: string, entry: PendingSaveEntry) => {
+    if (entry.nodeId.startsWith("temp-")) return;
     if (!user) {
       pendingSavesRef.current.delete(key);
       setDirtyPaths((paths) => ({ ...paths, [entry.path]: false }));
@@ -83,7 +95,7 @@ export function useWorkspaceFiles(options: WorkspaceFileOptions) {
     }
     setSaveState("saving");
     try {
-      await api.updateNode(entry.projectId, entry.nodeId, { content: entry.content });
+      await api.updateNode(entry.projectId, entry.nodeId, { content: entry.content }, { changedOnly: true });
       const latest = pendingSavesRef.current.get(key);
       if (latest && latest.content === entry.content) {
         pendingSavesRef.current.delete(key);
@@ -108,6 +120,11 @@ export function useWorkspaceFiles(options: WorkspaceFileOptions) {
     if (!user) {
       setSaveState("saved");
       setLastSavedAt(new Date());
+      return;
+    }
+    if (nodeId.startsWith("temp-")) {
+      tempEditsRef.current.set(`${projectId}::${path}`, value);
+      setSaveState("saving");
       return;
     }
     setSaveState("unsaved");
@@ -146,6 +163,10 @@ export function useWorkspaceFiles(options: WorkspaceFileOptions) {
       showToast(`Saved ${activeFileNode.name} locally`);
       return;
     }
+    if (activeFileNode.id.startsWith("temp-")) {
+      showToast("File is still being created...");
+      return;
+    }
     const key = `${activeProject.id}::${activeFileNode.id}`;
     pendingSavesRef.current.set(key, {
       projectId: activeProject.id,
@@ -159,7 +180,7 @@ export function useWorkspaceFiles(options: WorkspaceFileOptions) {
 
   const handleSelectFile = useCallback((path: string) => {
     setActiveFilePath(path);
-    setOpenTabs((tabs) => tabs.includes(path) ? tabs : [...tabs, path]);
+    setOpenTabs((tabs) => (tabs.includes(path) ? tabs : [...tabs, path]));
     setMobilePane("editor");
   }, [setActiveFilePath, setMobilePane, setOpenTabs]);
 
@@ -170,37 +191,49 @@ export function useWorkspaceFiles(options: WorkspaceFileOptions) {
     if (activeFilePath === path) setActiveFilePath(remaining[remaining.length - 1] || null);
   }, [activeFilePath, openTabs, setActiveFilePath, setOpenTabs]);
 
-  const handleCreateNode = useCallback(async (path: string, isFolder: boolean, customContent?: string) => {
+  const handleCreateNode = useCallback(async (rawPath: string, isFolder: boolean, customContent?: string) => {
     if (!activeProject) return;
+    const path = rawPath.replace(/\\/g, "/").trim().replace(/^\/+|\/+$/g, "");
+    if (!path) return;
+    const projectId = activeProject.id;
+    const flightKey = `${projectId}::${path}`;
+    if (creatingInFlightRef.current.has(flightKey)) {
+      return;
+    }
+    if ((activeProject.nodes || []).some((node) => node.path === path)) {
+      showToast(`'${path}' already exists`);
+      if (!isFolder) handleSelectFile(path);
+      return;
+    }
+
     const content = isFolder
       ? ""
       : customContent !== undefined
       ? customContent
       : newFileStarter(path, activeProject.language);
-    if (user) {
-      try {
-        const updatedNodes = await api.createNode(activeProject.id, { path, is_folder: isFolder, content });
-        setProjects((previous) => previous.map((project) => project.id === activeProject.id ? { ...project, nodes: updatedNodes } : project));
-        setLastSavedAt(new Date());
-      } catch (error) {
-        showToast(error instanceof Error ? error.message : "Could not create item");
-      }
-      return;
-    }
-    if ((activeProject.nodes || []).some((node) => node.path === path)) {
-      showToast(`'${path}' already exists`);
-      return;
-    }
+
     const parts = path.split("/");
-    const newNodes: FileNode[] = [...(activeProject.nodes || [])];
+    const tempNodesToAdd: FileNode[] = [];
+    const existingPaths = new Set((activeProject.nodes || []).map((n) => n.path));
+    const ts = `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+
     for (let index = 1; index < parts.length; index++) {
       const folderPath = parts.slice(0, index).join("/");
-      if (!newNodes.some((node) => node.path === folderPath)) {
-        newNodes.push({ id: `g-${Date.now()}-${index}`, path: folderPath, name: parts[index - 1]!, is_folder: true, content: "" });
+      if (!existingPaths.has(folderPath)) {
+        tempNodesToAdd.push({
+          id: user ? `temp-f-${ts}-${index}` : `g-${ts}-${index}`,
+          project_id: projectId,
+          path: folderPath,
+          name: parts[index - 1]!,
+          is_folder: true,
+          content: "",
+        });
       }
     }
-    newNodes.push({
-      id: `g-${Date.now()}`,
+    const targetTempId = user ? `temp-${ts}` : `g-${ts}`;
+    tempNodesToAdd.push({
+      id: targetTempId,
+      project_id: projectId,
       path,
       name: parts[parts.length - 1]!,
       is_folder: isFolder,
@@ -208,8 +241,105 @@ export function useWorkspaceFiles(options: WorkspaceFileOptions) {
       mime_type: !isFolder && isDocxPath(path) ? DOCX_MIME : null,
       content,
     });
-    setProjects((previous) => previous.map((project) => project.id === activeProject.id ? { ...project, nodes: newNodes } : project));
-  }, [activeProject, setLastSavedAt, setProjects, showToast, user]);
+
+    // Optimistically insert & open immediately so editor feels instant
+    setProjects((previous) =>
+      previous.map((project) =>
+        project.id === projectId
+          ? { ...project, nodes: [...(project.nodes || []), ...tempNodesToAdd] }
+          : project
+      )
+    );
+    if (!isFolder) {
+      handleSelectFile(path);
+    }
+
+    if (!user) {
+      setSaveState("saved");
+      setLastSavedAt(new Date());
+      return;
+    }
+
+    creatingInFlightRef.current.add(flightKey);
+    setSaveState("saving");
+    if (!isFolder) {
+      setDirtyPaths((prev) => ({ ...prev, [path]: true }));
+    }
+
+    try {
+      const createdNodes = await api.createNode(
+        projectId,
+        { path, is_folder: isFolder, content },
+        { changedOnly: true }
+      );
+      const tempIds = new Set(tempNodesToAdd.map((n) => n.id));
+      const typedWhileCreating = tempEditsRef.current.get(flightKey);
+      tempEditsRef.current.delete(flightKey);
+
+      setProjects((previous) =>
+        previous.map((project) => {
+          if (project.id !== projectId) return project;
+          const kept = (project.nodes || []).filter((n) => !tempIds.has(n.id));
+          const merged = createdNodes.map((n) =>
+            !n.is_folder && n.path === path && typedWhileCreating !== undefined
+              ? { ...n, content: typedWhileCreating }
+              : n
+          );
+          const mergedPaths = new Set(merged.map((n) => n.path));
+          return {
+            ...project,
+            nodes: [...kept.filter((n) => !mergedPaths.has(n.path)), ...merged],
+          };
+        })
+      );
+
+      const realFileNode = createdNodes.find((n) => !n.is_folder && n.path === path);
+      if (realFileNode && typedWhileCreating !== undefined) {
+        // Persist edits typed while creation was in flight
+        const saveKey = `${projectId}::${realFileNode.id}`;
+        const entry: PendingSaveEntry = {
+          projectId,
+          nodeId: realFileNode.id,
+          path,
+          content: typedWhileCreating,
+        };
+        pendingSavesRef.current.set(saveKey, entry);
+        void persistSingleEntry(saveKey, entry);
+      } else {
+        setDirtyPaths((prev) => ({ ...prev, [path]: false }));
+        if (pendingSavesRef.current.size === 0) {
+          setSaveState("saved");
+          setLastSavedAt(new Date());
+        }
+      }
+    } catch (error) {
+      const tempIds = new Set(tempNodesToAdd.map((n) => n.id));
+      tempEditsRef.current.delete(flightKey);
+      setProjects((previous) =>
+        previous.map((project) =>
+          project.id === projectId
+            ? { ...project, nodes: (project.nodes || []).filter((n) => !tempIds.has(n.id)) }
+            : project
+        )
+      );
+      setDirtyPaths((prev) => {
+        const next = { ...prev };
+        delete next[path];
+        return next;
+      });
+      if (!isFolder) {
+        setOpenTabs((tabs) => {
+          const remaining = tabs.filter((t) => t !== path);
+          setActiveFilePath((cur) => (cur === path ? remaining[remaining.length - 1] || null : cur));
+          return remaining;
+        });
+      }
+      setSaveState("error");
+      showToast(error instanceof Error ? error.message : "Could not create item");
+    } finally {
+      creatingInFlightRef.current.delete(flightKey);
+    }
+  }, [activeProject, handleSelectFile, pendingSavesRef, persistSingleEntry, setActiveFilePath, setDirtyPaths, setLastSavedAt, setOpenTabs, setProjects, setSaveState, showToast, user]);
 
   const handleBulkUpload = useCallback(async (items: BulkUploadItem[]) => {
     if (!activeProject || items.length === 0) return;
@@ -273,36 +403,140 @@ export function useWorkspaceFiles(options: WorkspaceFileOptions) {
     showToast(`Uploaded ${uploadedFiles.length} file${uploadedFiles.length === 1 ? "" : "s"}!`);
   }, [activeProject, handleSelectFile, setLastSavedAt, setProjects, showToast, user]);
 
-  const handleRenameNode = useCallback(async (node: FileNode, newPath: string) => {
+  const applyPathMigration = useCallback((
+    projectId: string,
+    node: FileNode,
+    newPath: string,
+    overwrite: boolean,
+    serverChanged?: FileNode[]
+  ) => {
+    const oldPath = node.path;
+    const isFolder = node.is_folder;
+    const mapPath = (p: string) =>
+      p === oldPath ? newPath : isFolder && p.startsWith(`${oldPath}/`) ? newPath + p.slice(oldPath.length) : p;
+
+    setProjects((previous) =>
+      previous.map((project) => {
+        if (project.id !== projectId) return project;
+        const currentNodes = project.nodes || [];
+        let nextNodes: FileNode[];
+        if (serverChanged && serverChanged.length > 0) {
+          const prevById = new Map(currentNodes.map((n) => [n.id, n]));
+          const changedIds = new Set(serverChanged.map((n) => n.id));
+          const updatedFromServer: FileNode[] = serverChanged.map((sn) => {
+            const prev = prevById.get(sn.id);
+            return prev ? { ...prev, path: sn.path, name: sn.name, updated_at: sn.updated_at } : sn;
+          });
+          // Drop any overwritten target file at newPath with a different ID
+          nextNodes = currentNodes.filter(
+            (n) => !changedIds.has(n.id) && !(overwrite && !isFolder && n.path === newPath)
+          );
+          nextNodes.push(...updatedFromServer);
+        } else {
+          nextNodes = currentNodes
+            .filter((n) => !(overwrite && !isFolder && n.id !== node.id && n.path === newPath))
+            .map((item) => {
+              if (item.path === oldPath) {
+                return { ...item, path: newPath, name: newPath.split("/").pop() || newPath };
+              }
+              if (isFolder && item.path.startsWith(`${oldPath}/`)) {
+                const nextP = newPath + item.path.slice(oldPath.length);
+                return { ...item, path: nextP, name: nextP.split("/").pop() || nextP };
+              }
+              return item;
+            });
+        }
+        const nextEntry = mapPath(project.entry_file);
+        return { ...project, entry_file: nextEntry, nodes: nextNodes };
+      })
+    );
+
+    // Update pending save path metadata without losing unsaved edits
+    for (const [, entry] of pendingSavesRef.current.entries()) {
+      if (entry.projectId === projectId) {
+        const mapped = mapPath(entry.path);
+        if (mapped !== entry.path) entry.path = mapped;
+      }
+    }
+
+    setDirtyPaths((prev) => {
+      const next: Record<string, boolean> = {};
+      for (const [k, v] of Object.entries(prev)) {
+        next[mapPath(k)] = v;
+      }
+      return next;
+    });
+
+    setOpenTabs((tabs) => {
+      const mapped = tabs.map(mapPath);
+      return Array.from(new Set(mapped));
+    });
+    if (activeFilePath) {
+      const mappedActive = mapPath(activeFilePath);
+      if (mappedActive !== activeFilePath) setActiveFilePath(mappedActive);
+    }
+
+    migrateExplorerPaths(user?.id, projectId, oldPath, newPath, isFolder);
+    migrateViewStatePaths(user?.id, projectId, oldPath, newPath, isFolder);
+  }, [activeFilePath, pendingSavesRef, setActiveFilePath, setDirtyPaths, setOpenTabs, setProjects, user?.id]);
+
+  const handleRenameNode = useCallback(async (node: FileNode, newPath: string, overwrite = false) => {
     if (!activeProject) return;
+    const cleaned = newPath.replace(/\\/g, "/").trim().replace(/^\/+|\/+$/g, "");
+    if (!cleaned || cleaned === node.path) return;
+    if (node.is_folder && cleaned.startsWith(`${node.path}/`)) {
+      showToast("Cannot move a folder into itself or its subfolder");
+      throw new Error("Cannot move a folder into itself or its subfolder");
+    }
     await flushPendingSaves();
     if (user) {
       try {
-        const updatedNodes = await api.updateNode(activeProject.id, node.id, { new_path: newPath });
-        setProjects((previous) => previous.map((project) => project.id === activeProject.id ? {
-          ...project, entry_file: project.entry_file === node.path ? newPath : project.entry_file, nodes: updatedNodes,
-        } : project));
+        const changedNodes = await api.updateNode(
+          activeProject.id,
+          node.id,
+          { new_path: cleaned, overwrite },
+          { changedOnly: true }
+        );
+        applyPathMigration(activeProject.id, node, cleaned, overwrite, changedNodes);
+        setLastSavedAt(new Date());
       } catch (error) {
-        showToast(error instanceof Error ? error.message : "Rename failed");
-        return;
+        const msg = error instanceof Error ? error.message : "Move/rename failed";
+        showToast(msg);
+        throw error instanceof Error ? error : new Error(msg);
       }
     } else {
-      const oldPath = node.path;
-      const updatedNodes = (activeProject.nodes || []).map((item) => {
-        if (item.path === oldPath) return { ...item, path: newPath, name: newPath.split("/").pop() || newPath };
-        if (node.is_folder && item.path.startsWith(`${oldPath}/`)) return { ...item, path: newPath + item.path.slice(oldPath.length) };
-        return item;
-      });
-      const updatedEntry = activeProject.entry_file === oldPath ? newPath
-        : node.is_folder && activeProject.entry_file.startsWith(`${oldPath}/`)
-          ? newPath + activeProject.entry_file.slice(oldPath.length) : activeProject.entry_file;
-      setProjects((previous) => previous.map((project) => project.id === activeProject.id
-        ? { ...project, entry_file: updatedEntry, nodes: updatedNodes } : project));
+      const conflict = (activeProject.nodes || []).find((n) => n.path === cleaned && n.id !== node.id);
+      if (conflict && (!overwrite || node.is_folder || conflict.is_folder)) {
+        const msg = `'${cleaned}' already exists`;
+        showToast(msg);
+        throw new Error(msg);
+      }
+      if (node.is_folder) {
+        const existingSet = new Set(
+          (activeProject.nodes || [])
+            .filter((n) => n.path !== node.path && !n.path.startsWith(`${node.path}/`))
+            .map((n) => n.path)
+        );
+        const collision = (activeProject.nodes || [])
+          .filter((n) => n.path.startsWith(`${node.path}/`))
+          .some((d) => existingSet.has(cleaned + d.path.slice(node.path.length)));
+        if (collision) {
+          const msg = "Destination folder has conflicting paths";
+          showToast(msg);
+          throw new Error(msg);
+        }
+      }
+      applyPathMigration(activeProject.id, node, cleaned, overwrite);
     }
-    setOpenTabs((tabs) => tabs.map((tab) => tab === node.path ? newPath
-      : node.is_folder && tab.startsWith(`${node.path}/`) ? newPath + tab.slice(node.path.length) : tab));
-    if (activeFilePath === node.path) setActiveFilePath(newPath);
-  }, [activeFilePath, activeProject, flushPendingSaves, setActiveFilePath, setOpenTabs, setProjects, showToast, user]);
+  }, [activeProject, applyPathMigration, flushPendingSaves, setLastSavedAt, showToast, user]);
+
+  const handleMoveNode = useCallback(async (node: FileNode, destFolderPath: string, overwrite = false) => {
+    const cleanDest = destFolderPath.replace(/\\/g, "/").trim().replace(/^\/+|\/+$/g, "");
+    const targetPath = cleanDest ? `${cleanDest}/${node.name}` : node.name;
+    if (targetPath === node.path) return;
+    await handleRenameNode(node, targetPath, overwrite);
+    showToast(`Moved "${node.name}" to ${cleanDest || "project root"}`);
+  }, [handleRenameNode, showToast]);
 
   const handleDeleteNode = useCallback(async (node: FileNode) => {
     if (!activeProject) return;
@@ -313,22 +547,15 @@ export function useWorkspaceFiles(options: WorkspaceFileOptions) {
     }
 
     const isMatch = (p: string) => p === node.path || (node.is_folder && p.startsWith(`${node.path}/`));
-    let updatedNodes: FileNode[];
 
-    if (user) {
+    if (user && !node.id.startsWith("temp-")) {
       try {
-        const result = await api.deleteNode(activeProject.id, node.id);
-        if (!Array.isArray(result)) {
-          throw new Error("Unexpected response from server while deleting item.");
-        }
-        updatedNodes = result;
+        await api.deleteNode(activeProject.id, node.id, { changedOnly: true });
       } catch (error) {
         const msg = error instanceof Error ? error.message : "Delete failed";
         showToast(msg);
         throw error instanceof Error ? error : new Error(msg);
       }
-    } else {
-      updatedNodes = (activeProject.nodes || []).filter((item) => !isMatch(item.path));
     }
 
     // Cancel pending autosave timers only for the deleted file (or deleted folder subtree)
@@ -341,6 +568,7 @@ export function useWorkspaceFiles(options: WorkspaceFileOptions) {
       }
     }
 
+    const updatedNodes = (activeProject.nodes || []).filter((item) => !isMatch(item.path));
     const remainingFiles = updatedNodes.filter((item) => !item.is_folder);
     const nextEntryFile = isMatch(activeProject.entry_file)
       ? remainingFiles.find((f) => f.path.toLowerCase().endsWith(".java") || f.path.toLowerCase().endsWith(".py"))?.path || ""
@@ -390,7 +618,7 @@ export function useWorkspaceFiles(options: WorkspaceFileOptions) {
     if (!activeProject || node.is_folder) return;
     try {
       let blob: Blob;
-      if (user && !node.id.startsWith("g-")) {
+      if (user && !node.id.startsWith("g-") && !node.id.startsWith("temp-")) {
         await flushPendingSaves();
         blob = await api.downloadNodeBlob(activeProject.id, node.id);
       } else if (isBinaryDocumentNode(node)) {
@@ -434,7 +662,7 @@ export function useWorkspaceFiles(options: WorkspaceFileOptions) {
 
   return {
     flushPendingSaves, handleEditorChange, handleWordDocumentChange, handleManualSave, handleSelectFile, handleCloseTab,
-    handleCreateNode, handleBulkUpload, handleRenameNode, handleDeleteNode, handleSetEntryFile,
+    handleCreateNode, handleBulkUpload, handleRenameNode, handleMoveNode, handleDeleteNode, handleSetEntryFile,
     handleNotesChange, handleDownloadNode, handleDownloadZip,
   };
 }

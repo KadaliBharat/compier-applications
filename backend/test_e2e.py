@@ -1892,6 +1892,137 @@ def run_all_tests():
         assert storage.list_prefix(dup_prefix) == []
         print("[PASS] My Projects (folders, move, duplicate, export-all, Bin soft-delete, restore, permanent delete, ownership)")
 
+        # 9f. Fast changed_only node ops, Move file/folder (zero S3 reads/writes), conflict handling & no-package Java in spaced/hyphenated folders
+        h_a = csrf_headers(client_a)
+        r_mv_proj = client_a.post("/api/projects", headers=h_a, json={"name": "MovePerfLab", "language": "java"})
+        assert r_mv_proj.status_code == 201, r_mv_proj.text
+        mv_pid = r_mv_proj.json()["id"]
+
+        # Create folder/file using changed_only=true -> returns ONLY created nodes, not unrelated src/Main.java
+        r_c1 = client_a.post(
+            f"/api/projects/{mv_pid}/nodes?changed_only=true",
+            headers=h_a,
+            json={"path": "operators programs/Program01.java", "is_folder": False, "content": 'public class Program01 { public static void main(String[] a) { System.out.println("P1_OK"); } }'},
+        )
+        assert r_c1.status_code == 201, r_c1.text
+        c1_nodes = r_c1.json()
+        assert {n["path"] for n in c1_nodes} == {"operators programs", "operators programs/Program01.java"}
+        p1_id = next(n["id"] for n in c1_nodes if n["path"] == "operators programs/Program01.java")
+
+        r_c2 = client_a.post(
+            f"/api/projects/{mv_pid}/nodes?changed_only=true",
+            headers=h_a,
+            json={"path": "variables programs", "is_folder": True, "content": ""},
+        )
+        assert r_c2.status_code == 201, r_c2.text
+        assert [n["path"] for n in r_c2.json()] == ["variables programs"]
+
+        # Snapshot original object_key and track storage read/write calls during move
+        with SessionLocal() as db:
+            p1_obj_key = db.query(FileNode).filter(FileNode.id == p1_id).first().object_key
+            assert p1_obj_key
+
+        orig_get_text = storage.get_text
+        orig_get_bytes = storage.get_bytes
+        orig_put_text = storage.put_text
+        storage_ops = {"get": 0, "put": 0}
+        def _count_gt(k): storage_ops["get"] += 1; return orig_get_text(k)
+        def _count_gb(k): storage_ops["get"] += 1; return orig_get_bytes(k)
+        def _count_pt(k, t, content_type="text/plain; charset=utf-8"): storage_ops["put"] += 1; return orig_put_text(k, t, content_type=content_type)
+        storage.get_text = _count_gt
+        storage.get_bytes = _count_gb
+        storage.put_text = _count_pt
+        try:
+            # Move file Program01.java into variables programs (0 storage GETs, 0 PUTs!)
+            r_mv_file = client_a.patch(
+                f"/api/projects/{mv_pid}/nodes/{p1_id}?changed_only=true",
+                headers=h_a,
+                json={"new_path": "variables programs/Program01.java"},
+            )
+            assert r_mv_file.status_code == 200, r_mv_file.text
+            assert storage_ops == {"get": 0, "put": 0}, f"Unexpected storage I/O during file move: {storage_ops}"
+            moved_p1 = r_mv_file.json()[0]
+            assert moved_p1["id"] == p1_id and moved_p1["path"] == "variables programs/Program01.java"
+
+            # Verify object_key preserved (read content after restoring storage hooks)
+            with SessionLocal() as db:
+                assert db.query(FileNode).filter(FileNode.id == p1_id).first().object_key == p1_obj_key
+
+            # Move folder into itself or child -> 400
+            var_folder_id = r_c2.json()[0]["id"]
+            assert client_a.patch(
+                f"/api/projects/{mv_pid}/nodes/{var_folder_id}?changed_only=true",
+                headers=h_a,
+                json={"new_path": "variables programs/variables programs"},
+            ).status_code == 400
+            assert client_a.patch(
+                f"/api/projects/{mv_pid}/nodes/{var_folder_id}?changed_only=true",
+                headers=h_a,
+                json={"new_path": "variables programs/nested/variables programs"},
+            ).status_code == 400
+
+            # Move folder containing multiple files
+            r_mv_folder = client_a.patch(
+                f"/api/projects/{mv_pid}/nodes/{var_folder_id}?changed_only=true",
+                headers=h_a,
+                json={"new_path": "archive/variables programs"},
+            )
+            assert r_mv_folder.status_code == 200, r_mv_folder.text
+            assert storage_ops == {"get": 0, "put": 0}, f"Unexpected storage I/O during folder move: {storage_ops}"
+            moved_paths = {n["path"] for n in r_mv_folder.json()}
+            assert "archive" in moved_paths and "archive/variables programs" in moved_paths and "archive/variables programs/Program01.java" in moved_paths
+        finally:
+            storage.get_text = orig_get_text
+            storage.get_bytes = orig_get_bytes
+            storage.put_text = orig_put_text
+        assert "P1_OK" in storage.get_text(p1_obj_key)
+
+        # Underscore LIKE wildcard safety on folder move (my_ops must not affect myXops)
+        r_u1 = client_a.post(f"/api/projects/{mv_pid}/nodes?changed_only=true", headers=h_a, json={"path": "my_ops/A.java", "is_folder": False, "content": "class A {}"})
+        r_u2 = client_a.post(f"/api/projects/{mv_pid}/nodes?changed_only=true", headers=h_a, json={"path": "myXops/B.java", "is_folder": False, "content": "class B {}"})
+        u1_folder_id = next(n["id"] for n in r_u1.json() if n["path"] == "my_ops")
+        assert client_a.patch(f"/api/projects/{mv_pid}/nodes/{u1_folder_id}?changed_only=true", headers=h_a, json={"new_path": "moved_ops"}).status_code == 200
+        after_u = {n["path"] for n in client_a.get(f"/api/projects/{mv_pid}").json()["nodes"]}
+        assert "moved_ops/A.java" in after_u and "myXops/B.java" in after_u
+
+        # Name conflict protection (overwrite=False -> 409; overwrite=True -> keeps moved file id/key & deletes overwritten target key)
+        r_dup_src = client_a.post(f"/api/projects/{mv_pid}/nodes?changed_only=true", headers=h_a, json={"path": "conflict_a/Dup.java", "is_folder": False, "content": "NEW_CONTENT"})
+        r_dup_dst = client_a.post(f"/api/projects/{mv_pid}/nodes?changed_only=true", headers=h_a, json={"path": "conflict_b/Dup.java", "is_folder": False, "content": "OLD_CONTENT"})
+        dup_src_id = next(n["id"] for n in r_dup_src.json() if not n["is_folder"])
+        dup_dst_id = next(n["id"] for n in r_dup_dst.json() if not n["is_folder"])
+        with SessionLocal() as db:
+            dup_src_key = db.query(FileNode).filter(FileNode.id == dup_src_id).first().object_key
+            dup_dst_key = db.query(FileNode).filter(FileNode.id == dup_dst_id).first().object_key
+        assert client_a.patch(f"/api/projects/{mv_pid}/nodes/{dup_src_id}?changed_only=true", headers=h_a, json={"new_path": "conflict_b/Dup.java"}).status_code == 409
+        assert client_a.patch(f"/api/projects/{mv_pid}/nodes/{dup_src_id}?changed_only=true", headers=h_a, json={"new_path": "conflict_b/Dup.java", "overwrite": True}).status_code == 200
+        with SessionLocal() as db:
+            assert db.query(FileNode).filter(FileNode.id == dup_src_id).first().object_key == dup_src_key
+            assert db.query(FileNode).filter(FileNode.id == dup_dst_id).first() is None
+        assert storage.get_text(dup_src_key) == "NEW_CONTENT"
+        assert not storage.exists(dup_dst_key)
+
+        # changed_only=true delete returns []
+        r_del_c = client_a.delete(f"/api/projects/{mv_pid}/nodes/{dup_src_id}?changed_only=true", headers=h_a)
+        assert r_del_c.status_code == 200 and r_del_c.json() == []
+
+        # No-package Java compilation inside nested folder with spaces & hyphens
+        spaced_path = "java/conditional statements/else-if statement/Program73.java"
+        spaced_code = 'public class Program73 {\n    public static void main(String[] args) {\n        System.out.println("Hello from Program73!");\n    }\n}\n'
+        r_run_sp = client_a.post(
+            "/api/run",
+            headers=h_a,
+            json={
+                "language": "java",
+                "entry_file": spaced_path,
+                "files": [{"path": spaced_path, "content": spaced_code}],
+            },
+        )
+        assert r_run_sp.status_code == 200, r_run_sp.text
+        run_sp_json = r_run_sp.json()
+        assert run_sp_json["exit_code"] == 0, run_sp_json
+        assert "Hello from Program73!" in run_sp_json["stdout"]
+        print("[PASS] Fast changed_only ops, zero-S3 Move file/folder, wildcard/conflict safety & no-package Java in spaced/hyphenated folders")
+
         # 10. Account deletion & user prefix purge
         with SessionLocal() as db:
             bob_id = db.query(User).filter(User.email == "bob@gmail.com").first().id

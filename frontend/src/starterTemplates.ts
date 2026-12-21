@@ -60,10 +60,7 @@ export function newFileStarter(filePath: string, language: Language): string {
   if (filePath.endsWith(".java")) {
     const fileName = filePath.split("/").pop() || "Solution.java";
     const className = fileName.replace(/\.java$/, "").replace(/[^A-Za-z0-9_]/g, "_") || "Solution";
-    const parts = filePath.split("/");
-    const pkgParts = parts.length > 1 && parts[0] !== "src" ? parts.slice(0, -1) : parts.slice(1, -1);
-    const pkgLine = pkgParts.length > 0 ? `package ${pkgParts.join(".")};\n\n` : "";
-    return `${pkgLine}public class ${className} {\n    public static void main(String[] args) {\n        System.out.println("Hello from ${className}!");\n    }\n}\n`;
+    return `public class ${className} {\n    public static void main(String[] args) {\n        System.out.println("Hello from ${className}!");\n    }\n}\n`;
   }
   return language === "java" ? "// New file\n" : "# New file\n";
 }
