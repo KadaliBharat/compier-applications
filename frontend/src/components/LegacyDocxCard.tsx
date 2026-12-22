@@ -96,7 +96,7 @@ export const LegacyDocxCard: React.FC<LegacyDocxCardProps> = ({
         </div>
 
         <p className="mt-4 text-[11px] text-muted-foreground">
-          Converting creates a new editable BlockNote Note while keeping this original .docx file intact.
+          Converting creates a new editable Rebodocs Word document while keeping this original .docx file intact.
         </p>
       </div>
     </div>

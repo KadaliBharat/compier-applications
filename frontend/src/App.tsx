@@ -170,6 +170,9 @@ export default function App() {
     filteredNotes,
     activeNote,
     noteLoading,
+    noteLoadStatus,
+    noteLoadError,
+    retryLoadNote,
     noteSearch,
     noteSaveState,
     setNoteSearch,
@@ -265,6 +268,112 @@ export default function App() {
       lastCodeFilePathRef.current = activeFilePath;
     }
   }, [activeFilePath, mobilePane]);
+
+  // Internal hash-based history sync so Browser Back stays inside Codz (never exits to Google/New Tab)
+  // and direct refreshes on #projects, #dashboard, #admin, or #notes/<id> restore cleanly.
+  const applyingPopStateRef = useRef(false);
+  const initialHashAppliedRef = useRef(false);
+
+  useEffect(() => {
+    if (initialHashAppliedRef.current) return;
+    initialHashAppliedRef.current = true;
+    const rawHash = window.location.hash.replace(/^#\/?/, "");
+    if (!rawHash) return;
+    if (rawHash === "projects") {
+      setViewMode("projects");
+    } else if (rawHash.startsWith("dashboard")) {
+      const sub = rawHash.split("/")[1];
+      if (sub === "overview" || sub === "projects" || sub === "files" || sub === "activity" || sub === "settings" || sub === "security") {
+        setDashboardTab(sub);
+      }
+      setViewMode("dashboard");
+    } else if (rawHash.startsWith("admin")) {
+      const sub = rawHash.split("/")[1];
+      if (sub === "overview" || sub === "users" || sub === "projects" || sub === "logs" || sub === "analytics") {
+        setAdminTab(sub);
+      }
+      setViewMode("admin");
+    } else if (rawHash.startsWith("notes/")) {
+      const nid = decodeURIComponent(rawHash.slice(6));
+      if (nid) {
+        const tab = `note:${nid}`;
+        setOpenTabs((prev) => (prev.includes(tab) ? prev : [...prev, tab]));
+        setActiveFilePath(tab);
+      }
+    }
+  }, []);
+
+  useEffect(() => {
+    const nextHash =
+      viewMode === "projects"
+        ? "#projects"
+        : viewMode === "dashboard"
+        ? `#dashboard/${dashboardTab}`
+        : viewMode === "admin"
+        ? `#admin/${adminTab}`
+        : isNoteTabPath(activeFilePath) && activeFilePath
+        ? `#notes/${encodeURIComponent(activeFilePath.slice(5))}`
+        : "#code";
+
+    if (applyingPopStateRef.current) {
+      applyingPopStateRef.current = false;
+      return;
+    }
+    if (window.location.hash !== nextHash) {
+      if (!window.location.hash && nextHash === "#code") {
+        window.history.replaceState({ codz: true }, "", nextHash);
+      } else {
+        window.history.pushState({ codz: true }, "", nextHash);
+      }
+    }
+  }, [viewMode, dashboardTab, adminTab, activeFilePath]);
+
+  useEffect(() => {
+    const onPopState = () => {
+      const rawHash = window.location.hash.replace(/^#\/?/, "");
+      applyingPopStateRef.current = true;
+      if (rawHash === "projects") {
+        setViewMode("projects");
+      } else if (rawHash.startsWith("dashboard")) {
+        const sub = rawHash.split("/")[1];
+        if (sub === "overview" || sub === "projects" || sub === "files" || sub === "activity" || sub === "settings" || sub === "security") {
+          setDashboardTab(sub);
+        }
+        setViewMode("dashboard");
+      } else if (rawHash.startsWith("admin")) {
+        const sub = rawHash.split("/")[1];
+        if (sub === "overview" || sub === "users" || sub === "projects" || sub === "logs" || sub === "analytics") {
+          setAdminTab(sub);
+        }
+        setViewMode("admin");
+      } else if (rawHash.startsWith("notes/")) {
+        const nid = decodeURIComponent(rawHash.slice(6));
+        setViewMode("ide");
+        if (nid) {
+          const tab = `note:${nid}`;
+          setOpenTabs((prev) => (prev.includes(tab) ? prev : [...prev, tab]));
+          setActiveFilePath(tab);
+        }
+      } else {
+        // #code or empty -> stay safely inside Codz Code workspace
+        setViewMode("ide");
+        if (isNoteTabPath(activeFilePath)) {
+          const files = (activeProject?.nodes || []).filter((n) => !n.is_folder);
+          const target =
+            (lastCodeFilePathRef.current && files.some((f) => f.path === lastCodeFilePathRef.current)
+              ? lastCodeFilePathRef.current
+              : null) ||
+            openTabs.find((t) => !isNoteTabPath(t) && files.some((f) => f.path === t)) ||
+            files.find((f) => f.path === activeProject?.entry_file)?.path ||
+            files[0]?.path ||
+            null;
+          if (target) setActiveFilePath(target);
+        }
+      }
+    };
+    window.addEventListener("popstate", onPopState);
+    return () => window.removeEventListener("popstate", onPopState);
+  }, [activeFilePath, activeProject, openTabs]);
 
   const handleSwitchToCodeMode = useCallback(() => {
     void flushPendingNoteSaves();
@@ -630,7 +739,9 @@ export default function App() {
         consoleCollapsed={consoleCollapsed} wordWrap={wordWrap} mobilePane={mobilePane}
         sidebarCollapsed={sidebarCollapsed} saveState={saveState} isAuthenticated={Boolean(user)}
         authorName={user?.name || "Guest"}
-        notes={filteredNotes} activeNote={activeNote} noteLoading={noteLoading} noteSearch={noteSearch}
+        notes={filteredNotes} activeNote={activeNote} noteLoading={noteLoading}
+        noteLoadStatus={noteLoadStatus} noteLoadError={noteLoadError} onRetryLoadNote={retryLoadNote}
+        noteSearch={noteSearch}
         noteSaveState={noteSaveState} setNoteSearch={setNoteSearch} resolveNoteTitle={resolveNoteTitle}
         handleSelectNote={handleSelectNote} handleCreateNote={handleCreateNote}
         handleSaveNoteDocx={handleSaveNoteDocx} handleNoteDirtyChange={handleDirtyChange}

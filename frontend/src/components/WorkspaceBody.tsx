@@ -1,7 +1,7 @@
 import { lazy, Suspense, useEffect, useRef } from "react";
 import type { Dispatch, MouseEvent, SetStateAction } from "react";
 import Editor, { type OnMount } from "@monaco-editor/react";
-import { Code2, Terminal, WrapText, X } from "lucide-react";
+import { AlertTriangle, Code2, FileText, Loader2, RefreshCw, Terminal, WrapText, X } from "lucide-react";
 import { ConsolePanel } from "./ConsolePanel";
 import { FileTree, type BulkUploadItem } from "./FileTree";
 import { LegacyDocxCard } from "./LegacyDocxCard";
@@ -28,6 +28,9 @@ interface WorkspaceBodyProps {
   notes: NoteSummary[];
   activeNote: NoteDocument | null;
   noteLoading: boolean;
+  noteLoadStatus?: "idle" | "loading" | "ready" | "not_found" | "error";
+  noteLoadError?: string | null;
+  onRetryLoadNote?: (noteId?: string) => void;
   noteSearch: string;
   noteSaveState: "saved" | "saving" | "unsaved" | "error";
   setNoteSearch: (q: string) => void;
@@ -72,7 +75,9 @@ interface WorkspaceBodyProps {
 export function WorkspaceBody(props: WorkspaceBodyProps) {
   const { userId, activeProject, activeFileNode, activeFilePath, openTabs, dirtyPaths, isDark, leftWidth,
     rightWidth, bottomHeight, consoleDock, consoleCollapsed, wordWrap, mobilePane, sidebarCollapsed,
-    saveState, isAuthenticated, authorName, notes, activeNote, noteLoading, noteSearch, noteSaveState,
+    saveState, isAuthenticated, authorName, notes, activeNote, noteLoading,
+    noteLoadStatus = "loading", noteLoadError = null, onRetryLoadNote,
+    noteSearch, noteSaveState,
     setNoteSearch, resolveNoteTitle, handleSelectNote, handleCreateNote, handleSaveNoteDocx,
     handleNoteDirtyChange, registerNoteSaveTrigger, handleImportDocxNote, handleDownloadNoteDocx,
     handleMigrateLegacyNote, handleDownloadNoteBackup,
@@ -394,15 +399,12 @@ export function WorkspaceBody(props: WorkspaceBodyProps) {
           {/* Monaco Code Area / Rebodocs Document Editor / Legacy DOCX Card */}
           <div className="flex-1 min-h-0">
             {isNoteTabPath(activeFilePath) ? (
-              noteLoading && !activeNote ? (
-                <div className="flex h-full items-center justify-center text-sm text-muted-foreground">
-                  Loading document...
-                </div>
-              ) : activeNote ? (
+              activeNote ? (
                 <Suspense
                   fallback={
-                    <div className="flex h-full items-center justify-center text-sm text-muted-foreground">
-                      Loading document editor...
+                    <div className="flex h-full flex-col items-center justify-center gap-2 text-sm text-muted-foreground">
+                      <Loader2 className="h-5 w-5 animate-spin text-primary" />
+                      <span>Initializing document editor...</span>
                     </div>
                   }
                 >
@@ -421,9 +423,67 @@ export function WorkspaceBody(props: WorkspaceBodyProps) {
                     onError={onNoteError}
                   />
                 </Suspense>
+              ) : noteLoadStatus === "not_found" ? (
+                <div className="flex h-full items-center justify-center p-6">
+                  <div className="w-full max-w-md rounded-2xl border border-border bg-card p-6 text-center shadow-xl space-y-3">
+                    <div className="mx-auto flex h-11 w-11 items-center justify-center rounded-xl bg-muted text-muted-foreground">
+                      <FileText className="h-5 w-5" />
+                    </div>
+                    <h3 className="text-sm font-semibold text-foreground">Document not found</h3>
+                    <p className="text-xs text-muted-foreground leading-relaxed">
+                      {noteLoadError || "This document could not be found in the current project."}
+                    </p>
+                    <div className="flex items-center justify-center gap-2 pt-1">
+                      <button
+                        type="button"
+                        onClick={onSwitchToCodeMode}
+                        className="rounded-lg bg-primary px-3.5 py-1.5 text-xs font-semibold text-primary-foreground hover:bg-primary/90 transition"
+                      >
+                        Back to Code
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              ) : noteLoadStatus === "error" ? (
+                <div className="flex h-full items-center justify-center p-6">
+                  <div className="w-full max-w-md rounded-2xl border border-destructive/30 bg-card p-6 text-center shadow-xl space-y-3">
+                    <div className="mx-auto flex h-11 w-11 items-center justify-center rounded-xl bg-destructive/15 text-destructive">
+                      <AlertTriangle className="h-5 w-5" />
+                    </div>
+                    <h3 className="text-sm font-semibold text-foreground">Could not open document</h3>
+                    <p className="text-xs text-muted-foreground leading-relaxed">
+                      {noteLoadError || "Something went wrong while loading this document."}
+                    </p>
+                    <div className="flex items-center justify-center gap-2 pt-1">
+                      {onRetryLoadNote && (
+                        <button
+                          type="button"
+                          onClick={() => onRetryLoadNote(extractNoteId(activeFilePath!))}
+                          className="inline-flex items-center gap-1.5 rounded-lg bg-primary px-3.5 py-1.5 text-xs font-semibold text-primary-foreground hover:bg-primary/90 transition"
+                        >
+                          <RefreshCw className="h-3.5 w-3.5" />
+                          Retry
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={onSwitchToCodeMode}
+                        className="rounded-lg border border-border px-3.5 py-1.5 text-xs font-medium text-foreground hover:bg-muted transition"
+                      >
+                        Back to Code
+                      </button>
+                    </div>
+                  </div>
+                </div>
               ) : (
-                <div className="flex h-full items-center justify-center text-sm text-muted-foreground">
-                  Document not found or still loading.
+                <div className="flex h-full flex-col items-center justify-center gap-2.5 text-sm text-muted-foreground">
+                  <Loader2 className="h-6 w-6 animate-spin text-primary" />
+                  <span className="font-medium text-foreground">
+                    Opening {resolveNoteTitle(extractNoteId(activeFilePath!))}...
+                  </span>
+                  <span className="text-xs text-muted-foreground">
+                    {noteLoading ? "Loading document content from storage." : "Preparing document workspace."}
+                  </span>
                 </div>
               )
             ) : activeFileNode ? (

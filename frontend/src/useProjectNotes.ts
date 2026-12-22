@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { Dispatch, SetStateAction } from "react";
-import { api } from "./api";
+import { ApiError, api } from "./api";
 import type { FileNode, NoteDocument, NoteSummary, Project, User } from "./types";
 import { DOCX_MIME, dataUriToUint8Array, uint8ArrayToDocxDataUri } from "./utils/legacyDocx";
 
@@ -129,6 +129,13 @@ interface UseProjectNotesOptions {
   showToast: (message: string) => void;
 }
 
+export type NoteLoadStatus = "idle" | "loading" | "ready" | "not_found" | "error";
+
+export interface NoteLoadEntry {
+  status: NoteLoadStatus;
+  message?: string;
+}
+
 export function useProjectNotes({
   activeProject,
   activeFilePath,
@@ -140,14 +147,20 @@ export function useProjectNotes({
 }: UseProjectNotesOptions) {
   const [notes, setNotes] = useState<NoteSummary[]>([]);
   const [noteDocsCache, setNoteDocsCache] = useState<Record<string, NoteDocument>>({});
+  const [noteLoadStates, setNoteLoadStates] = useState<Record<string, NoteLoadEntry>>({});
   const [noteSearch, setNoteSearch] = useState("");
   const [noteSaveState, setNoteSaveState] = useState<"saved" | "saving" | "unsaved" | "error">("saved");
-  const [noteLoading, setNoteLoading] = useState(false);
+  const [reloadNonce, setReloadNonce] = useState(0);
 
+  const noteDocsCacheRef = useRef<Record<string, NoteDocument>>({});
+  noteDocsCacheRef.current = noteDocsCache;
+  const fetchSeqRef = useRef(0);
+  const inFlightKeysRef = useRef<Set<string>>(new Set());
   const dirtyNoteIdsRef = useRef<Set<string>>(new Set());
   const activeSaveTriggerRef = useRef<(() => Promise<void>) | null>(null);
   const activeProjectId = activeProject?.id;
   const activeNoteId = isNoteTabPath(activeFilePath) ? extractNoteId(activeFilePath!) : null;
+  const activeLoadKey = activeProjectId && activeNoteId ? `${activeProjectId}:${activeNoteId}` : null;
 
   const isGuestMode = !user || !activeProjectId || activeProjectId.startsWith("guest-");
 
@@ -182,15 +195,21 @@ export function useProjectNotes({
     };
   }, [activeProjectId, isGuestMode]);
 
-  // Fetch full note metadata + binary DOCX bytes when opening a note tab
+  // Fetch full note metadata + binary DOCX bytes concurrently when opening a note tab.
+  // Uses a monotonic sequence ID + ref-backed cache so rapid switching never shows stale data
+  // or flashes "Document not found" while a request is pending.
   useEffect(() => {
     if (!activeProjectId || !activeNoteId) return;
-    const cached = noteDocsCache[activeNoteId];
+    const key = `${activeProjectId}:${activeNoteId}`;
+    const cached = noteDocsCacheRef.current[activeNoteId];
     if (
       cached &&
       cached.project_id === activeProjectId &&
       (cached.format === "blocknote" || cached.docxBytes !== undefined)
     ) {
+      setNoteLoadStates((prev) =>
+        prev[key]?.status === "ready" ? prev : { ...prev, [key]: { status: "ready" } }
+      );
       return;
     }
     if (isGuestMode) {
@@ -198,40 +217,89 @@ export function useProjectNotes({
       const found = (map[activeProjectId] || []).find((n) => n.id === activeNoteId);
       if (found) {
         setNoteDocsCache((prev) => ({ ...prev, [found.id]: guestItemToDoc(found) }));
+        setNoteLoadStates((prev) => ({ ...prev, [key]: { status: "ready" } }));
+      } else {
+        setNoteLoadStates((prev) => ({
+          ...prev,
+          [key]: { status: "not_found", message: "This document was not found in your local workspace." },
+        }));
       }
       return;
     }
+    if (inFlightKeysRef.current.has(key)) return;
+    inFlightKeysRef.current.add(key);
+
     let cancelled = false;
-    setNoteLoading(true);
+    const seq = ++fetchSeqRef.current;
+    setNoteLoadStates((prev) => ({ ...prev, [key]: { status: "loading" } }));
+
     void (async () => {
       try {
-        const detail = await api.getNote(activeProjectId, activeNoteId);
+        // Fetch metadata and binary DOCX bytes in parallel to halve load time on EC2/S3
+        const [detail, docxBlob] = await Promise.all([
+          api.getNote(activeProjectId, activeNoteId),
+          api.downloadNoteDocxBlob(activeProjectId, activeNoteId).catch((dlErr: unknown) => {
+            // Legacy blocknote JSON notes have no .docx blob; handle below once detail resolves
+            return dlErr;
+          }),
+        ]);
+        if (cancelled || fetchSeqRef.current !== seq) return;
+
         let docxBytes: Uint8Array | undefined;
         if (detail.format !== "blocknote") {
-          const blob = await api.downloadNoteDocxBlob(activeProjectId, activeNoteId);
-          docxBytes = new Uint8Array(await blob.arrayBuffer());
+          if (docxBlob instanceof Blob) {
+            docxBytes = new Uint8Array(await docxBlob.arrayBuffer());
+          } else {
+            throw docxBlob instanceof Error ? docxBlob : new Error("Could not download Word document.");
+          }
         }
-        if (!cancelled) {
-          const hydrated: NoteDocument = { ...detail, docxBytes };
-          setNoteDocsCache((prev) => ({ ...prev, [hydrated.id]: hydrated }));
-          setNotes((prev) =>
-            prev.some((n) => n.id === hydrated.id)
-              ? prev.map((n) => (n.id === hydrated.id ? detail : n))
-              : [detail, ...prev]
-          );
-        }
+        if (cancelled || fetchSeqRef.current !== seq) return;
+
+        const hydrated: NoteDocument = { ...detail, docxBytes };
+        setNoteDocsCache((prev) => ({ ...prev, [hydrated.id]: hydrated }));
+        setNoteLoadStates((prev) => ({ ...prev, [key]: { status: "ready" } }));
+        setNotes((prev) =>
+          prev.some((n) => n.id === hydrated.id)
+            ? prev.map((n) => (n.id === hydrated.id ? detail : n))
+            : [detail, ...prev]
+        );
       } catch (err) {
-        if (!cancelled) {
-          showToast(err instanceof Error ? err.message : "Could not open document");
+        if (cancelled || fetchSeqRef.current !== seq) return;
+        const is404 = err instanceof ApiError && err.status === 404;
+        const msg = err instanceof Error ? err.message : "Could not open document.";
+        setNoteLoadStates((prev) => ({
+          ...prev,
+          [key]: {
+            status: is404 ? "not_found" : "error",
+            message: is404
+              ? "This document could not be found. It may have been deleted or belongs to another project."
+              : msg,
+          },
+        }));
+        if (!is404) {
+          showToast(msg);
         }
       } finally {
-        if (!cancelled) setNoteLoading(false);
+        inFlightKeysRef.current.delete(key);
       }
     })();
+
     return () => {
       cancelled = true;
     };
-  }, [activeProjectId, activeNoteId, noteDocsCache, isGuestMode, showToast]);
+  }, [activeProjectId, activeNoteId, isGuestMode, reloadNonce, showToast]);
+
+  const retryLoadNote = useCallback(
+    (noteId?: string) => {
+      const targetId = noteId || activeNoteId;
+      if (!activeProjectId || !targetId) return;
+      const key = `${activeProjectId}:${targetId}`;
+      inFlightKeysRef.current.delete(key);
+      setNoteLoadStates((prev) => ({ ...prev, [key]: { status: "loading" } }));
+      setReloadNonce((n) => n + 1);
+    },
+    [activeNoteId, activeProjectId]
+  );
 
   const registerSaveTrigger = useCallback((trigger: (() => Promise<void>) | null) => {
     activeSaveTriggerRef.current = trigger;
@@ -646,7 +714,14 @@ export function useProjectNotes({
     return notes.filter((n) => (n.filename || n.title).toLowerCase().includes(q));
   }, [notes, noteSearch]);
 
-  const activeNote = activeNoteId ? noteDocsCache[activeNoteId] || null : null;
+  const activeNote =
+    activeNoteId && noteDocsCache[activeNoteId]?.project_id === activeProjectId
+      ? noteDocsCache[activeNoteId] || null
+      : null;
+  const activeNoteEntry: NoteLoadEntry = activeLoadKey
+    ? noteLoadStates[activeLoadKey] || (activeNote ? { status: "ready" } : { status: "loading" })
+    : { status: "idle" };
+  const noteLoading = !activeNote && activeNoteEntry.status === "loading";
 
   const resolveNoteTitle = useCallback(
     (noteId: string) => {
@@ -663,6 +738,9 @@ export function useProjectNotes({
     activeNote,
     activeNoteId,
     noteLoading,
+    noteLoadStatus: activeNoteEntry.status,
+    noteLoadError: activeNoteEntry.message || null,
+    retryLoadNote,
     noteSearch,
     noteSaveState,
     setNoteSearch,
