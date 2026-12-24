@@ -5,11 +5,8 @@ export const GUEST_STORAGE_KEY = "codz_guest_projects_v1";
 export const LAST_PROJECT_KEY = "codz_last_cloud_project_v1";
 export const PREFS_KEY = "codz_ide_prefs_v1";
 
-export type DarkThemeVariant = "cloud-dark" | "codz-dark";
-
 export interface WorkspacePrefs {
   isDark: boolean;
-  darkTheme: DarkThemeVariant;
   fontSize: number;
   leftWidth: number;
   rightWidth: number;
@@ -67,7 +64,6 @@ function readPref(value: unknown, key: string): unknown {
 export function loadPrefs(): WorkspacePrefs {
   const defaults: WorkspacePrefs = {
     isDark: true,
-    darkTheme: "cloud-dark",
     fontSize: 14,
     leftWidth: 264,
     rightWidth: 340,
@@ -80,19 +76,22 @@ export function loadPrefs(): WorkspacePrefs {
     if (!raw) return defaults;
     const parsed: unknown = JSON.parse(raw);
     const isDark = readPref(parsed, "isDark");
-    const darkTheme = readPref(parsed, "darkTheme");
+    const legacyDarkTheme = readPref(parsed, "darkTheme");
     const fontSize = readPref(parsed, "fontSize");
     const leftWidth = readPref(parsed, "leftWidth");
     const rightWidth = readPref(parsed, "rightWidth");
     const bottomHeight = readPref(parsed, "bottomHeight");
     const consoleDock = readPref(parsed, "consoleDock");
     const wordWrap = readPref(parsed, "wordWrap");
+    // Safely migrate any legacy "cloud-dark" or "codz-dark" selection to unified Dark mode
+    const migratedIsDark =
+      typeof isDark === "boolean"
+        ? isDark
+        : legacyDarkTheme === "cloud-dark" || legacyDarkTheme === "codz-dark"
+        ? true
+        : defaults.isDark;
     return {
-      isDark: typeof isDark === "boolean" ? isDark : defaults.isDark,
-      darkTheme:
-        darkTheme === "codz-dark" || darkTheme === "cloud-dark"
-          ? darkTheme
-          : defaults.darkTheme,
+      isDark: migratedIsDark,
       fontSize: typeof fontSize === "number" ? fontSize : defaults.fontSize,
       leftWidth: typeof leftWidth === "number" ? leftWidth : defaults.leftWidth,
       rightWidth: typeof rightWidth === "number" ? rightWidth : defaults.rightWidth,

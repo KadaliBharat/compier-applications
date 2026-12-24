@@ -19,7 +19,7 @@ import type { ConsoleChunk, FileNode, Language, NoteDocument, NoteSummary, Proje
 interface WorkspaceBodyProps {
   userId?: string;
   activeProject: Project | undefined; activeFileNode: FileNode | null; activeFilePath: string | null;
-  openTabs: string[]; dirtyPaths: Record<string, boolean>; isDark: boolean; darkTheme?: "cloud-dark" | "codz-dark"; leftWidth: number;
+  openTabs: string[]; dirtyPaths: Record<string, boolean>; isDark: boolean; leftWidth: number;
   rightWidth: number; bottomHeight: number; consoleDock: "right" | "bottom"; consoleCollapsed: boolean;
   wordWrap: boolean; mobilePane: "files" | "editor" | "console"; sidebarCollapsed: boolean;
   saveState: "saved" | "saving" | "unsaved" | "error";
@@ -73,7 +73,7 @@ interface WorkspaceBodyProps {
 }
 
 export function WorkspaceBody(props: WorkspaceBodyProps) {
-  const { userId, activeProject, activeFileNode, activeFilePath, openTabs, dirtyPaths, isDark, darkTheme = "cloud-dark", leftWidth,
+  const { userId, activeProject, activeFileNode, activeFilePath, openTabs, dirtyPaths, isDark, leftWidth,
     rightWidth, bottomHeight, consoleDock, consoleCollapsed, wordWrap, mobilePane, sidebarCollapsed,
     saveState, isAuthenticated, authorName, notes, activeNote, noteLoading,
     noteLoadStatus = "loading", noteLoadError = null, onRetryLoadNote,
@@ -502,7 +502,7 @@ export function WorkspaceBody(props: WorkspaceBodyProps) {
                   value={activeFileNode.content}
                   keepCurrentModel={true}
                   saveViewState={false}
-                  theme={isDark ? (darkTheme === "cloud-dark" ? "codz-cloud-dark" : "codz-dark") : "light"}
+                  theme={isDark ? "codz-cloud-dark" : "light"}
                   onChange={handleEditorChange}
                   onMount={wrappedEditorMount}
                   options={{

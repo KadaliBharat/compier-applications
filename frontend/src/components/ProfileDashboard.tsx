@@ -2,7 +2,6 @@ import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { Activity, ArrowLeft, CheckCircle2, FileCode2, FolderKanban, LayoutDashboard, LogOut, RefreshCw, Settings, Shield } from "lucide-react";
 import { api } from "../api";
 import type { CodingPeriod, DashboardData, Language, ProjectSummary, User } from "../types";
-import type { DarkThemeVariant } from "../workspaceStorage";
 import { detectBrowserTimezone } from "../utils/activityLabels";
 import { BrandLogo } from "./ui/BrandLogo";
 import { Button, Skeleton, evaluatePasswordStrength } from "./ui/Primitives";
@@ -18,9 +17,8 @@ interface ProfileDashboardProps {
   currentUser: User;
   lastOpenedProjectId?: string | null;
   isDark: boolean;
-  darkTheme: DarkThemeVariant;
   fontSize: number;
-  onSelectTheme: (mode: "cloud-dark" | "codz-dark" | "light") => void;
+  onSetTheme: (dark: boolean) => void;
   onToggleTheme: () => void;
   onChangeFontSize: (size: number) => void;
   onBackToIde: () => void;
@@ -52,10 +50,8 @@ export const ProfileDashboard: React.FC<ProfileDashboardProps> = ({
   currentUser,
   lastOpenedProjectId,
   isDark,
-  darkTheme,
   fontSize,
-  onSelectTheme,
-  onToggleTheme,
+  onSetTheme,
   onChangeFontSize,
   onBackToIde,
   onOpenAdminDashboard,
@@ -470,9 +466,8 @@ export const ProfileDashboard: React.FC<ProfileDashboardProps> = ({
                 setPeriod={setPeriod}
               />
               <ProfileAccountPanels
-                tab={tab} data={data} browserTz={browserTz} isDark={isDark} darkTheme={darkTheme} fontSize={fontSize}
-                onSelectTheme={onSelectTheme}
-                onToggleTheme={onToggleTheme} onChangeFontSize={onChangeFontSize}
+                tab={tab} data={data} browserTz={browserTz} isDark={isDark} fontSize={fontSize}
+                onSetTheme={onSetTheme} onChangeFontSize={onChangeFontSize}
                 editName={editName} setEditName={setEditName} editUsername={editUsername} setEditUsername={setEditUsername}
                 editProfession={editProfession} setEditProfession={setEditProfession}
                 editAvatar={editAvatar} setEditAvatar={setEditAvatar} savingProfile={savingProfile}

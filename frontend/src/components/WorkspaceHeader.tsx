@@ -64,7 +64,7 @@ const mobilePanes = [
 ] as const;
 
 interface WorkspaceHeaderProps {
-  isDark: boolean; darkTheme?: "cloud-dark" | "codz-dark"; user: User | null; activeProject: Project | undefined; projects: Project[];
+  isDark: boolean; user: User | null; activeProject: Project | undefined; projects: Project[];
   filteredDropdownProjects: Project[]; guestListForPopup: Project[]; projectFilter: string;
   projectMenuOpen: boolean; profileMenuOpen: boolean; projectMenuRef: RefObject<HTMLDivElement>;
   profileMenuRef: RefObject<HTMLDivElement>; runState: "idle" | "compiling" | "running";
@@ -76,7 +76,6 @@ interface WorkspaceHeaderProps {
   setSidebarCollapsed: Dispatch<SetStateAction<boolean>>; setProjectMenuOpen: Dispatch<SetStateAction<boolean>>;
   setProjectFilter: Dispatch<SetStateAction<string>>; setNewProjModal: Dispatch<SetStateAction<boolean>>;
   setFontSize: Dispatch<SetStateAction<number>>; setIsDark: Dispatch<SetStateAction<boolean>>;
-  onSelectTheme?: (mode: "cloud-dark" | "codz-dark" | "light") => void;
   setProfileMenuOpen: Dispatch<SetStateAction<boolean>>; setAdminTab: Dispatch<SetStateAction<AdminTab>>;
   setViewMode: Dispatch<SetStateAction<ViewMode>>; setAuthInitialMode: Dispatch<SetStateAction<AuthMode>>;
   setAuthModalOpen: Dispatch<SetStateAction<boolean>>; setMobilePane: Dispatch<SetStateAction<"files" | "editor" | "console">>;
@@ -92,11 +91,11 @@ interface WorkspaceHeaderProps {
 
 export function WorkspaceHeader(props: WorkspaceHeaderProps) {
   const {
-    isDark, darkTheme = "cloud-dark", user, activeProject, projects,
+    isDark, user, activeProject, projects,
     projectMenuOpen, profileMenuOpen, projectMenuRef, profileMenuRef, runState,
     saveState, lastSavedStr, workspaceMode, noteSaveState, mobilePane,
     fontSize = 14, runtimeAvailability,
-    setSidebarCollapsed, setProjectMenuOpen, setFontSize, setIsDark, onSelectTheme, setProfileMenuOpen,
+    setSidebarCollapsed, setProjectMenuOpen, setFontSize, setIsDark, setProfileMenuOpen,
     setAdminTab, setViewMode, setAuthInitialMode, setAuthModalOpen, setMobilePane,
     selectProject, handleLanguageSwitch, handleRun, handleStop,
     flushPendingSaves, handleManualSave, handleFlushNotes, onSwitchToCodeMode,
@@ -457,35 +456,37 @@ export function WorkspaceHeader(props: WorkspaceHeaderProps) {
                   </div>
                 )}
 
-                <div className="space-y-1 px-1 py-1">
-                  <div className="flex items-center gap-2 px-1.5 pb-0.5 text-[11px] text-muted-foreground">
-                    {isDark ? <Moon className="h-3.5 w-3.5 text-primary" /> : <Sun className="h-3.5 w-3.5 text-warning" />}
-                    <span>Theme</span>
+                <div className="space-y-1.5 px-1 py-1.5">
+                  <div className="px-1.5 text-[11px] font-medium text-muted-foreground">
+                    Theme
                   </div>
-                  <div className="grid grid-cols-3 gap-1">
-                    {(
-                      [
-                        { id: "cloud-dark" as const, label: "Cloud", active: isDark && darkTheme === "cloud-dark" },
-                        { id: "codz-dark" as const, label: "Classic", active: isDark && darkTheme === "codz-dark" },
-                        { id: "light" as const, label: "Light", active: !isDark },
-                      ]
-                    ).map((opt) => (
-                      <button
-                        key={opt.id}
-                        type="button"
-                        onClick={() => {
-                          if (onSelectTheme) onSelectTheme(opt.id);
-                          else setIsDark(opt.id !== "light");
-                        }}
-                        className={`rounded-lg border px-2 py-1 text-[10px] font-semibold transition ${
-                          opt.active
-                            ? "border-primary bg-primary/15 text-primary"
-                            : "border-border bg-background/50 text-muted-foreground hover:text-foreground"
-                        }`}
-                      >
-                        {opt.label}
-                      </button>
-                    ))}
+                  <div className="grid grid-cols-2 gap-1.5">
+                    <button
+                      type="button"
+                      aria-pressed={isDark}
+                      onClick={() => setIsDark(true)}
+                      className={`inline-flex items-center justify-center gap-1.5 rounded-xl border px-2.5 py-1.5 text-xs font-semibold transition ${
+                        isDark
+                          ? "border-primary bg-primary/15 text-primary ring-1 ring-primary/30"
+                          : "border-border bg-background/60 text-muted-foreground hover:text-foreground hover:border-primary/40"
+                      }`}
+                    >
+                      <Moon className="h-3.5 w-3.5" />
+                      <span>Dark</span>
+                    </button>
+                    <button
+                      type="button"
+                      aria-pressed={!isDark}
+                      onClick={() => setIsDark(false)}
+                      className={`inline-flex items-center justify-center gap-1.5 rounded-xl border px-2.5 py-1.5 text-xs font-semibold transition ${
+                        !isDark
+                          ? "border-primary bg-primary/15 text-primary ring-1 ring-primary/30"
+                          : "border-border bg-background/60 text-muted-foreground hover:text-foreground hover:border-primary/40"
+                      }`}
+                    >
+                      <Sun className="h-3.5 w-3.5" />
+                      <span>Light</span>
+                    </button>
                   </div>
                 </div>
 

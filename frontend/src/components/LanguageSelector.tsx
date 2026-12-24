@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
-import { Check, ChevronDown, Search } from "lucide-react";
+import { Check, ChevronDown, Search, X } from "lucide-react";
 import { LanguageOption, resolveLanguageOptions } from "../languageRegistry";
 import type { Language } from "../types";
 
@@ -21,6 +21,7 @@ export const LanguageSelector: React.FC<LanguageSelectorProps> = ({
 }) => {
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
+  const [focusedIndex, setFocusedIndex] = useState(0);
   const containerRef = useRef<HTMLDivElement>(null);
   const searchRef = useRef<HTMLInputElement>(null);
 
@@ -46,9 +47,20 @@ export const LanguageSelector: React.FC<LanguageSelectorProps> = ({
     );
   }, [options, query]);
 
+  const runnableFiltered = useMemo(
+    () => filtered.filter((opt) => opt.runnable && (opt.id === "java" || opt.id === "python")),
+    [filtered]
+  );
+
   useEffect(() => {
     if (!open) return;
-    window.setTimeout(() => searchRef.current?.focus(), 0);
+    const selectedIdx = runnableFiltered.findIndex((o) => o.id === selectedLanguage);
+    setFocusedIndex(selectedIdx >= 0 ? selectedIdx : 0);
+  }, [open, query, runnableFiltered, selectedLanguage]);
+
+  useEffect(() => {
+    if (!open) return;
+    const focusTimer = window.setTimeout(() => searchRef.current?.focus(), 0);
     const onDocDown = (e: MouseEvent) => {
       const target = e.target instanceof Node ? e.target : null;
       if (containerRef.current && target && !containerRef.current.contains(target)) {
@@ -56,11 +68,15 @@ export const LanguageSelector: React.FC<LanguageSelectorProps> = ({
       }
     };
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setOpen(false);
+      if (e.key === "Escape") {
+        e.preventDefault();
+        setOpen(false);
+      }
     };
     document.addEventListener("mousedown", onDocDown);
     document.addEventListener("keydown", onKey);
     return () => {
+      window.clearTimeout(focusTimer);
       document.removeEventListener("mousedown", onDocDown);
       document.removeEventListener("keydown", onKey);
     };
@@ -75,6 +91,21 @@ export const LanguageSelector: React.FC<LanguageSelectorProps> = ({
     }
   };
 
+  const handleInputKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (runnableFiltered.length === 0) return;
+    if (e.key === "ArrowDown") {
+      e.preventDefault();
+      setFocusedIndex((idx) => (idx + 1) % runnableFiltered.length);
+    } else if (e.key === "ArrowUp") {
+      e.preventDefault();
+      setFocusedIndex((idx) => (idx - 1 + runnableFiltered.length) % runnableFiltered.length);
+    } else if (e.key === "Enter") {
+      e.preventDefault();
+      const target = runnableFiltered[focusedIndex];
+      if (target) handleChoose(target);
+    }
+  };
+
   return (
     <div ref={containerRef} className="relative shrink-0">
       <button
@@ -85,8 +116,10 @@ export const LanguageSelector: React.FC<LanguageSelectorProps> = ({
         title={`Language: ${active.name} (${active.version}) — click to switch`}
         onClick={() => setOpen((v) => !v)}
         className={`flex items-center gap-1.5 rounded-xl border px-2.5 py-1.5 text-xs font-medium transition ${
-          isDark
-            ? "border-border/15 bg-card/[0.04] hover:bg-card/[0.08] text-foreground"
+          open
+            ? "border-primary bg-primary/10 text-foreground"
+            : isDark
+            ? "border-border bg-card hover:bg-accent text-foreground"
             : "border-border bg-card hover:bg-muted text-foreground"
         }`}
       >
@@ -100,45 +133,85 @@ export const LanguageSelector: React.FC<LanguageSelectorProps> = ({
         <span className="hidden xl:inline text-[11px] text-muted-foreground">
           {active.version}
         </span>
-        <ChevronDown className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
+        <ChevronDown
+          className={`h-3.5 w-3.5 text-muted-foreground shrink-0 transition-transform duration-150 ${
+            open ? "rotate-180" : ""
+          }`}
+        />
       </button>
 
       {open && (
         <div
-          role="listbox"
-          aria-label="Programming languages"
-          className={`absolute left-0 sm:right-0 sm:left-auto top-full mt-2 w-72 rounded-2xl border shadow-2xl z-50 p-2 animate-scale-in ${
-            isDark ? "bg-popover border-border/15 text-foreground" : "bg-card border-border text-foreground"
+          role="dialog"
+          aria-label="Select Language"
+          className={`fixed sm:absolute left-1/2 -translate-x-1/2 sm:left-auto sm:translate-x-0 sm:right-0 top-14 sm:top-full sm:mt-2 w-[min(22rem,calc(100vw-1rem))] rounded-2xl border shadow-2xl z-50 overflow-hidden animate-scale-in ${
+            isDark
+              ? "bg-popover border-border text-foreground"
+              : "bg-card border-border text-foreground"
           }`}
         >
-          <div className="px-1.5 pb-2">
+          {/* Popover Header */}
+          <div className="flex items-center justify-between px-4 pt-3.5 pb-2 border-b border-border/70">
+            <h3 className="text-xs font-bold uppercase tracking-wider text-foreground">
+              Select Language
+            </h3>
+            <button
+              type="button"
+              onClick={() => setOpen(false)}
+              aria-label="Close language selector"
+              className="rounded-lg p-1 text-muted-foreground hover:bg-accent hover:text-foreground transition"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+
+          {/* Search Input */}
+          <div className="px-3 pt-3 pb-2">
             <div className="relative">
-              <Search className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-muted-foreground" />
+              <Search className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-muted-foreground" />
               <input
                 ref={searchRef}
                 type="text"
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
+                onKeyDown={handleInputKeyDown}
                 placeholder="Search language (Java, Python, C...)"
                 aria-label="Search programming language"
-                className={`w-full rounded-xl border pl-8 pr-3 py-1.5 text-xs focus:outline-none focus:border-primary ${
+                className={`w-full rounded-xl border pl-9 pr-8 py-2 text-xs focus:outline-none focus:border-primary focus:ring-1 focus:ring-primary/40 transition ${
                   isDark
-                    ? "bg-background border-border/15 text-foreground placeholder:text-muted-foreground"
-                    : "bg-muted/50 border-border text-foreground placeholder:text-muted-foreground"
+                    ? "bg-background border-border text-foreground placeholder:text-muted-foreground"
+                    : "bg-muted/60 border-border text-foreground placeholder:text-muted-foreground"
                 }`}
               />
+              {query && (
+                <button
+                  type="button"
+                  onClick={() => setQuery("")}
+                  aria-label="Clear search"
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 rounded p-0.5 text-muted-foreground hover:text-foreground"
+                >
+                  <X className="h-3 w-3" />
+                </button>
+              )}
             </div>
           </div>
 
-          <div className="max-h-64 overflow-y-auto space-y-1">
+          {/* Language Cards */}
+          <div role="listbox" aria-label="Available languages" className="max-h-[min(24rem,calc(100vh-14rem))] overflow-y-auto px-3 pb-3 space-y-2">
             {filtered.length === 0 ? (
-              <div className="px-3 py-4 text-center text-xs text-muted-foreground">
-                No languages match "{query}".
+              <div className="rounded-xl border border-dashed border-border px-4 py-6 text-center space-y-1">
+                <p className="text-xs font-medium text-foreground">No languages found</p>
+                <p className="text-[11px] text-muted-foreground">
+                  No languages match "{query}". Try Java or Python.
+                </p>
               </div>
             ) : (
               filtered.map((opt) => {
                 const isSelected = opt.id === selectedLanguage;
                 const isDisabled = !opt.runnable;
+                const runnableIdx = runnableFiltered.findIndex((r) => r.id === opt.id);
+                const isKeyboardFocused = !isDisabled && runnableIdx === focusedIndex;
+
                 return (
                   <button
                     key={opt.id}
@@ -146,39 +219,48 @@ export const LanguageSelector: React.FC<LanguageSelectorProps> = ({
                     role="option"
                     aria-selected={isSelected}
                     disabled={isDisabled}
+                    onMouseEnter={() => {
+                      if (!isDisabled && runnableIdx >= 0) setFocusedIndex(runnableIdx);
+                    }}
                     onClick={() => handleChoose(opt)}
-                    className={`w-full flex items-start gap-2.5 rounded-xl px-2.5 py-2 text-left text-xs transition ${
+                    className={`w-full flex items-start gap-3 rounded-xl border p-3 text-left transition ${
                       isDisabled
-                        ? "opacity-60 cursor-not-allowed"
+                        ? "border-border/60 bg-background/40 opacity-65 cursor-not-allowed"
                         : isSelected
-                        ? "bg-primary/15 border border-primary/30"
-                        : isDark
-                        ? "hover:bg-card/[0.06] border border-transparent"
-                        : "hover:bg-muted border border-transparent"
+                        ? "border-primary/60 bg-primary/10 ring-1 ring-primary/30"
+                        : isKeyboardFocused
+                        ? "border-primary/40 bg-accent"
+                        : "border-border bg-card/70 hover:border-primary/40 hover:bg-accent/70"
                     }`}
                   >
                     <span
-                      className={`mt-0.5 inline-flex h-6 w-9 items-center justify-center rounded-md border text-[9px] font-bold tracking-wider shrink-0 ${opt.colorClass}`}
+                      className={`mt-0.5 inline-flex h-8 w-11 items-center justify-center rounded-lg border text-[10px] font-bold tracking-wider shrink-0 ${opt.colorClass}`}
                     >
                       {opt.badge}
                     </span>
                     <div className="min-w-0 flex-1">
-                      <div className="flex items-center gap-1.5">
-                        <span className="font-semibold text-foreground">{opt.name}</span>
-                        <span className="text-[10px] text-muted-foreground">{opt.version}</span>
-                        {isSelected && <Check className="ml-auto h-3.5 w-3.5 text-primary shrink-0" />}
-                        {opt.status === "coming_soon" && (
-                          <span className="ml-auto rounded-full border border-border/30 bg-muted px-1.5 py-0 text-[9px] font-semibold uppercase text-muted-foreground shrink-0">
+                      <div className="flex items-center gap-2">
+                        <span className="text-xs font-bold text-foreground">{opt.name}</span>
+                        <span className="rounded-md bg-muted px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground">
+                          {opt.version}
+                        </span>
+                        {isSelected && (
+                          <span className="ml-auto inline-flex h-5 w-5 items-center justify-center rounded-full bg-primary text-primary-foreground shrink-0">
+                            <Check className="h-3 w-3 stroke-[3]" />
+                          </span>
+                        )}
+                        {!isSelected && opt.status === "coming_soon" && (
+                          <span className="ml-auto rounded-full border border-border bg-muted px-2 py-0.5 text-[9px] font-bold uppercase tracking-wider text-muted-foreground shrink-0">
                             Soon
                           </span>
                         )}
-                        {opt.status === "unavailable" && (
-                          <span className="ml-auto rounded-full border border-destructive/30 bg-destructive/10 px-1.5 py-0 text-[9px] font-semibold uppercase text-destructive shrink-0">
+                        {!isSelected && opt.status === "unavailable" && (
+                          <span className="ml-auto rounded-full border border-destructive/35 bg-destructive/10 px-2 py-0.5 text-[9px] font-bold uppercase tracking-wider text-destructive shrink-0">
                             Unavailable
                           </span>
                         )}
                       </div>
-                      <p className="mt-0.5 text-[10px] text-muted-foreground leading-snug">
+                      <p className="mt-1 text-[11px] text-muted-foreground leading-snug">
                         {opt.description}
                       </p>
                     </div>
@@ -188,8 +270,8 @@ export const LanguageSelector: React.FC<LanguageSelectorProps> = ({
             )}
           </div>
 
-          <div className="mt-2 pt-1.5 border-t border-border/[0.08] px-2 text-[10px] text-muted-foreground leading-snug">
-            Switching languages keeps all existing project files and extensions safe.
+          <div className="border-t border-border/70 bg-background/40 px-4 py-2 text-[10px] text-muted-foreground">
+            All project files, source code, and open tabs stay safe when switching languages.
           </div>
         </div>
       )}

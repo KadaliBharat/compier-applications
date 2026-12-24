@@ -1,9 +1,8 @@
 import React from "react";
-import { AlertTriangle, KeyRound, Mail, Monitor } from "lucide-react";
+import { AlertTriangle, KeyRound, Mail, Monitor, Moon, Sun } from "lucide-react";
 import { Avatar, Badge, Button, SurfaceCard } from "./ui/Primitives";
 import { formatLocalDateTime, formatRelativeTime, summarizeDevice } from "../utils/activityLabels";
 import type { DashboardTab } from "./profileTypes";
-import type { DarkThemeVariant } from "../workspaceStorage";
 import type { DashboardData } from "../types";
 
 interface ProfileAccountPanelsProps {
@@ -11,10 +10,8 @@ interface ProfileAccountPanelsProps {
   data: DashboardData;
   browserTz: string;
   isDark: boolean;
-  darkTheme: DarkThemeVariant;
   fontSize: number;
-  onSelectTheme: (mode: "cloud-dark" | "codz-dark" | "light") => void;
-  onToggleTheme: () => void;
+  onSetTheme: (dark: boolean) => void;
   onChangeFontSize: (size: number) => void;
   editName: string;
   setEditName: React.Dispatch<React.SetStateAction<string>>;
@@ -47,7 +44,7 @@ interface ProfileAccountPanelsProps {
 
 export const ProfileAccountPanels: React.FC<ProfileAccountPanelsProps> = (props) => {
   const {
-    tab, data, browserTz, isDark, darkTheme, fontSize, onSelectTheme, onChangeFontSize,
+    tab, data, browserTz, isDark, fontSize, onSetTheme, onChangeFontSize,
     editName, setEditName, editUsername, setEditUsername, editProfession, setEditProfession,
     editAvatar, setEditAvatar, savingProfile, handleSaveProfile, handleAvatarUpload,
     handleResendVerification, verifyTokenInput, setVerifyTokenInput, handleVerifyToken,
@@ -192,65 +189,68 @@ export const ProfileAccountPanels: React.FC<ProfileAccountPanelsProps> = (props)
                       </div>
                     </div>
 
-                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                      {(
-                        [
-                          {
-                            id: "cloud-dark" as const,
-                            label: "Codz Cloud Dark",
-                            desc: "Charcoal panels & crisp orange accent",
-                            swatchBg: "bg-[#0F1115]",
-                            swatchPanel: "bg-[#1C2128]",
-                            swatchAccent: "bg-[#FF9900]",
-                            active: isDark && darkTheme === "cloud-dark",
-                          },
-                          {
-                            id: "codz-dark" as const,
-                            label: "Codz Dark",
-                            desc: "Classic midnight & violet theme",
-                            swatchBg: "bg-[#090D18]",
-                            swatchPanel: "bg-[#111626]",
-                            swatchAccent: "bg-[#8A79FF]",
-                            active: isDark && darkTheme === "codz-dark",
-                          },
-                          {
-                            id: "light" as const,
-                            label: "Light",
-                            desc: "Bright high-clarity studio theme",
-                            swatchBg: "bg-[#F5F7FC]",
-                            swatchPanel: "bg-white",
-                            swatchAccent: "bg-[#6A49EB]",
-                            active: !isDark,
-                          },
-                        ]
-                      ).map((opt) => (
-                        <button
-                          key={opt.id}
-                          type="button"
-                          aria-pressed={opt.active}
-                          onClick={() => onSelectTheme(opt.id)}
-                          className={`rounded-xl border p-3 text-left transition ${
-                            opt.active
-                              ? "border-primary bg-primary/10 ring-1 ring-primary/40"
-                              : "border-border bg-background/50 hover:border-primary/40 hover:bg-muted/40"
-                          }`}
-                        >
-                          <div className={`mb-2.5 flex h-9 items-center gap-1.5 rounded-lg border border-border/60 p-1.5 ${opt.swatchBg}`}>
-                            <div className={`h-full w-4 rounded ${opt.swatchPanel}`} />
-                            <div className={`h-full flex-1 rounded ${opt.swatchPanel}`} />
-                            <div className={`h-4 w-4 rounded-full ${opt.swatchAccent}`} />
-                          </div>
-                          <div className="flex items-center justify-between gap-2">
-                            <span className="text-xs font-semibold text-foreground">{opt.label}</span>
-                            {opt.active && (
-                              <span className="rounded bg-primary px-1.5 py-0.5 text-[9px] font-bold uppercase text-primary-foreground">
-                                Active
-                              </span>
-                            )}
-                          </div>
-                          <p className="mt-0.5 text-[11px] text-muted-foreground leading-snug">{opt.desc}</p>
-                        </button>
-                      ))}
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <button
+                        type="button"
+                        aria-pressed={isDark}
+                        onClick={() => onSetTheme(true)}
+                        className={`rounded-xl border p-3.5 text-left transition ${
+                          isDark
+                            ? "border-primary bg-primary/10 ring-1 ring-primary/40"
+                            : "border-border bg-background/50 hover:border-primary/40 hover:bg-muted/40"
+                        }`}
+                      >
+                        <div className="mb-2.5 flex h-9 items-center gap-1.5 rounded-lg border border-border/60 bg-[#0F1115] p-1.5">
+                          <div className="h-full w-4 rounded bg-[#1C2128]" />
+                          <div className="h-full flex-1 rounded bg-[#1C2128]" />
+                          <div className="h-4 w-4 rounded-full bg-[#FF9900]" />
+                        </div>
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-foreground">
+                            <Moon className="h-3.5 w-3.5 text-primary" />
+                            <span>Dark</span>
+                          </span>
+                          {isDark && (
+                            <span className="rounded bg-primary px-1.5 py-0.5 text-[9px] font-bold uppercase text-primary-foreground">
+                              Active
+                            </span>
+                          )}
+                        </div>
+                        <p className="mt-0.5 text-[11px] text-muted-foreground leading-snug">
+                          Deep charcoal console panels with crisp orange accents.
+                        </p>
+                      </button>
+
+                      <button
+                        type="button"
+                        aria-pressed={!isDark}
+                        onClick={() => onSetTheme(false)}
+                        className={`rounded-xl border p-3.5 text-left transition ${
+                          !isDark
+                            ? "border-primary bg-primary/10 ring-1 ring-primary/40"
+                            : "border-border bg-background/50 hover:border-primary/40 hover:bg-muted/40"
+                        }`}
+                      >
+                        <div className="mb-2.5 flex h-9 items-center gap-1.5 rounded-lg border border-border/60 bg-[#F5F7FC] p-1.5">
+                          <div className="h-full w-4 rounded bg-white border border-slate-200" />
+                          <div className="h-full flex-1 rounded bg-white border border-slate-200" />
+                          <div className="h-4 w-4 rounded-full bg-[#6A49EB]" />
+                        </div>
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-foreground">
+                            <Sun className="h-3.5 w-3.5 text-warning" />
+                            <span>Light</span>
+                          </span>
+                          {!isDark && (
+                            <span className="rounded bg-primary px-1.5 py-0.5 text-[9px] font-bold uppercase text-primary-foreground">
+                              Active
+                            </span>
+                          )}
+                        </div>
+                        <p className="mt-0.5 text-[11px] text-muted-foreground leading-snug">
+                          Bright, clean, high-clarity light workspace theme.
+                        </p>
+                      </button>
                     </div>
                   </SurfaceCard>
                 </div>
