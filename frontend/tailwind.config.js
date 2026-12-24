@@ -10,6 +10,7 @@ export default {
       },
       colors: {
         background: "rgb(var(--c-background) / <alpha-value>)",
+        nav: "rgb(var(--c-nav) / <alpha-value>)",
         foreground: "rgb(var(--c-foreground) / <alpha-value>)",
         card: {
           DEFAULT: "rgb(var(--c-card) / <alpha-value>)",
@@ -21,6 +22,7 @@ export default {
         },
         primary: {
           DEFAULT: "rgb(var(--c-primary) / <alpha-value>)",
+          hover: "rgb(var(--c-primary-hover) / <alpha-value>)",
           foreground: "rgb(var(--c-primary-foreground) / <alpha-value>)",
         },
         secondary: {
@@ -71,8 +73,8 @@ export default {
         },
       },
       boxShadow: {
-        glow: "0 10px 30px -12px rgb(var(--c-primary) / 0.55)",
-        "emerald-glow": "0 10px 30px -12px rgb(var(--c-success) / 0.5)",
+        glow: "var(--shadow-glow-val)",
+        "emerald-glow": "var(--shadow-emerald-glow-val)",
       },
       keyframes: {
         "fade-in": {

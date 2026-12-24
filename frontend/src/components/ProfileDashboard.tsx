@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { Activity, ArrowLeft, CheckCircle2, FileCode2, FolderKanban, LayoutDashboard, LogOut, RefreshCw, Settings, Shield } from "lucide-react";
 import { api } from "../api";
 import type { CodingPeriod, DashboardData, Language, ProjectSummary, User } from "../types";
+import type { DarkThemeVariant } from "../workspaceStorage";
 import { detectBrowserTimezone } from "../utils/activityLabels";
 import { BrandLogo } from "./ui/BrandLogo";
 import { Button, Skeleton, evaluatePasswordStrength } from "./ui/Primitives";
@@ -17,7 +18,9 @@ interface ProfileDashboardProps {
   currentUser: User;
   lastOpenedProjectId?: string | null;
   isDark: boolean;
+  darkTheme: DarkThemeVariant;
   fontSize: number;
+  onSelectTheme: (mode: "cloud-dark" | "codz-dark" | "light") => void;
   onToggleTheme: () => void;
   onChangeFontSize: (size: number) => void;
   onBackToIde: () => void;
@@ -49,7 +52,9 @@ export const ProfileDashboard: React.FC<ProfileDashboardProps> = ({
   currentUser,
   lastOpenedProjectId,
   isDark,
+  darkTheme,
   fontSize,
+  onSelectTheme,
   onToggleTheme,
   onChangeFontSize,
   onBackToIde,
@@ -393,10 +398,10 @@ export const ProfileDashboard: React.FC<ProfileDashboardProps> = ({
                   key={item.id}
                   type="button"
                   onClick={() => setTab(item.id)}
-                  className={`flex items-center gap-2.5 rounded-xl px-3.5 py-2.5 text-xs font-medium whitespace-nowrap transition-all ${
+                  className={`flex items-center gap-2.5 rounded-lg px-3 py-2 text-xs font-medium whitespace-nowrap transition-colors ${
                     active
-                      ? "bg-gradient-to-r from-primary/90 to-primary/90 text-primary-foreground shadow-glow"
-                      : "text-muted-foreground hover:bg-card/[0.05] hover:text-foreground"
+                      ? "bg-primary text-primary-foreground font-semibold"
+                      : "text-muted-foreground hover:bg-accent hover:text-foreground"
                   }`}
                 >
                   {item.icon}
@@ -465,7 +470,8 @@ export const ProfileDashboard: React.FC<ProfileDashboardProps> = ({
                 setPeriod={setPeriod}
               />
               <ProfileAccountPanels
-                tab={tab} data={data} browserTz={browserTz} isDark={isDark} fontSize={fontSize}
+                tab={tab} data={data} browserTz={browserTz} isDark={isDark} darkTheme={darkTheme} fontSize={fontSize}
+                onSelectTheme={onSelectTheme}
                 onToggleTheme={onToggleTheme} onChangeFontSize={onChangeFontSize}
                 editName={editName} setEditName={setEditName} editUsername={editUsername} setEditUsername={setEditUsername}
                 editProfession={editProfession} setEditProfession={setEditProfession}

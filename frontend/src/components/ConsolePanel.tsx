@@ -100,7 +100,7 @@ export const ConsolePanel: React.FC<ConsolePanelProps> = ({
             className={`flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-medium transition ${
               tab === "console"
                 ? isDark
-                  ? "bg-card/[0.08] text-primary-foreground"
+                  ? "bg-card/[0.08] text-foreground border border-border/60"
                   : "bg-card text-foreground shadow-sm"
                 : "text-muted-foreground hover:text-foreground"
             }`}
@@ -118,7 +118,7 @@ export const ConsolePanel: React.FC<ConsolePanelProps> = ({
             className={`flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-medium transition ${
               tab === "stdin"
                 ? isDark
-                  ? "bg-card/[0.08] text-primary-foreground"
+                  ? "bg-card/[0.08] text-foreground border border-border/60"
                   : "bg-card text-foreground shadow-sm"
                 : "text-muted-foreground hover:text-foreground"
             }`}
@@ -134,7 +134,7 @@ export const ConsolePanel: React.FC<ConsolePanelProps> = ({
             className={`flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-medium transition ${
               tab === "notes"
                 ? isDark
-                  ? "bg-card/[0.08] text-primary-foreground"
+                  ? "bg-card/[0.08] text-foreground border border-border/60"
                   : "bg-card text-foreground shadow-sm"
                 : "text-muted-foreground hover:text-foreground"
             }`}
@@ -150,7 +150,7 @@ export const ConsolePanel: React.FC<ConsolePanelProps> = ({
               type="button"
               onClick={onStop}
               title="Stop process"
-              className="inline-flex items-center gap-1 rounded-lg bg-destructive/90 hover:bg-destructive px-2 py-1 text-[11px] font-semibold text-primary-foreground transition mr-1"
+              className="inline-flex items-center gap-1 rounded-lg bg-destructive/90 hover:bg-destructive px-2 py-1 text-[11px] font-semibold text-destructive-foreground transition mr-1"
             >
               <Square className="h-2.5 w-2.5 fill-current" />
               Stop
@@ -162,7 +162,7 @@ export const ConsolePanel: React.FC<ConsolePanelProps> = ({
                 type="button"
                 title="Copy output"
                 onClick={handleCopy}
-                className="p-1.5 rounded-lg text-muted-foreground hover:text-primary-foreground hover:bg-card/[0.08] transition"
+                className="p-1.5 rounded-lg text-muted-foreground hover:text-foreground hover:bg-card/[0.08] transition"
               >
                 {copied ? <Check className="h-3.5 w-3.5 text-success" /> : <Copy className="h-3.5 w-3.5" />}
               </button>
@@ -170,7 +170,7 @@ export const ConsolePanel: React.FC<ConsolePanelProps> = ({
                 type="button"
                 title="Clear console"
                 onClick={onClearConsole}
-                className="p-1.5 rounded-lg text-muted-foreground hover:text-primary-foreground hover:bg-card/[0.08] transition"
+                className="p-1.5 rounded-lg text-muted-foreground hover:text-foreground hover:bg-card/[0.08] transition"
               >
                 <Trash2 className="h-3.5 w-3.5" />
               </button>
@@ -180,7 +180,7 @@ export const ConsolePanel: React.FC<ConsolePanelProps> = ({
             type="button"
             onClick={onToggleDock}
             title={dock === "right" ? "Move console to bottom" : "Move console to right"}
-            className="hidden md:inline-flex p-1.5 rounded-lg text-muted-foreground hover:text-primary-foreground hover:bg-card/[0.08] transition"
+            className="hidden md:inline-flex p-1.5 rounded-lg text-muted-foreground hover:text-foreground hover:bg-card/[0.08] transition"
           >
             {dock === "right" ? <PanelBottom className="h-3.5 w-3.5" /> : <PanelRight className="h-3.5 w-3.5" />}
           </button>
@@ -188,7 +188,7 @@ export const ConsolePanel: React.FC<ConsolePanelProps> = ({
             type="button"
             onClick={onCollapse}
             title="Hide console panel"
-            className="hidden md:inline-flex p-1.5 rounded-lg text-muted-foreground hover:text-primary-foreground hover:bg-card/[0.08] transition"
+            className="hidden md:inline-flex p-1.5 rounded-lg text-muted-foreground hover:text-foreground hover:bg-card/[0.08] transition"
           >
             <X className="h-3.5 w-3.5" />
           </button>
@@ -270,7 +270,7 @@ export const ConsolePanel: React.FC<ConsolePanelProps> = ({
               }
               className={`flex-1 bg-transparent font-mono text-xs focus:outline-none ${
                 isDark
-                  ? "text-primary-foreground placeholder-muted-foreground disabled:text-muted-foreground"
+                  ? "text-foreground placeholder-muted-foreground disabled:text-muted-foreground"
                   : "text-foreground placeholder-muted-foreground"
               }`}
             />

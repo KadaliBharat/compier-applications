@@ -3,6 +3,7 @@ import { AlertTriangle, KeyRound, Mail, Monitor } from "lucide-react";
 import { Avatar, Badge, Button, SurfaceCard } from "./ui/Primitives";
 import { formatLocalDateTime, formatRelativeTime, summarizeDevice } from "../utils/activityLabels";
 import type { DashboardTab } from "./profileTypes";
+import type { DarkThemeVariant } from "../workspaceStorage";
 import type { DashboardData } from "../types";
 
 interface ProfileAccountPanelsProps {
@@ -10,7 +11,9 @@ interface ProfileAccountPanelsProps {
   data: DashboardData;
   browserTz: string;
   isDark: boolean;
+  darkTheme: DarkThemeVariant;
   fontSize: number;
+  onSelectTheme: (mode: "cloud-dark" | "codz-dark" | "light") => void;
   onToggleTheme: () => void;
   onChangeFontSize: (size: number) => void;
   editName: string;
@@ -44,7 +47,7 @@ interface ProfileAccountPanelsProps {
 
 export const ProfileAccountPanels: React.FC<ProfileAccountPanelsProps> = (props) => {
   const {
-    tab, data, browserTz, isDark, fontSize, onToggleTheme, onChangeFontSize,
+    tab, data, browserTz, isDark, darkTheme, fontSize, onSelectTheme, onChangeFontSize,
     editName, setEditName, editUsername, setEditUsername, editProfession, setEditProfession,
     editAvatar, setEditAvatar, savingProfile, handleSaveProfile, handleAvatarUpload,
     handleResendVerification, verifyTokenInput, setVerifyTokenInput, handleVerifyToken,
@@ -159,32 +162,95 @@ export const ProfileAccountPanels: React.FC<ProfileAccountPanelsProps> = (props)
                     )}
                   </SurfaceCard>
 
-                  <SurfaceCard className="p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-                    <div>
-                      <h3 className="text-sm font-semibold text-foreground">IDE Preferences</h3>
-                      <p className="text-xs text-muted-foreground">Customize theme and editor font size.</p>
-                    </div>
-                    <div className="flex items-center gap-3">
-                      <Button variant="secondary" size="sm" onClick={onToggleTheme}>
-                        Theme: {isDark ? "Obsidian Dark" : "Light"}
-                      </Button>
-                      <div className="flex items-center gap-1 rounded-xl border border-border/10 bg-card/[0.03] px-2 py-1 text-xs">
+                  <SurfaceCard className="p-6 space-y-4">
+                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                      <div>
+                        <h3 className="text-sm font-semibold text-foreground">Appearance & IDE Preferences</h3>
+                        <p className="text-xs text-muted-foreground">
+                          Choose your preferred workspace theme and editor font size. Saved automatically in this browser.
+                        </p>
+                      </div>
+                      <div className="flex items-center gap-1 rounded-lg border border-border bg-muted/60 px-2 py-1 text-xs shrink-0">
+                        <span className="text-[11px] text-muted-foreground mr-1">Font</span>
                         <button
                           type="button"
                           onClick={() => onChangeFontSize(Math.max(11, fontSize - 1))}
-                          className="px-1.5 hover:text-foreground"
+                          aria-label="Decrease font size"
+                          className="px-1.5 rounded hover:bg-accent hover:text-foreground"
                         >
                           A-
                         </button>
-                        <span className="px-1 font-mono text-primary">{fontSize}px</span>
+                        <span className="px-1 font-mono text-primary font-semibold">{fontSize}px</span>
                         <button
                           type="button"
                           onClick={() => onChangeFontSize(Math.min(22, fontSize + 1))}
-                          className="px-1.5 hover:text-foreground"
+                          aria-label="Increase font size"
+                          className="px-1.5 rounded hover:bg-accent hover:text-foreground"
                         >
                           A+
                         </button>
                       </div>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                      {(
+                        [
+                          {
+                            id: "cloud-dark" as const,
+                            label: "Codz Cloud Dark",
+                            desc: "Charcoal panels & crisp orange accent",
+                            swatchBg: "bg-[#0F1115]",
+                            swatchPanel: "bg-[#1C2128]",
+                            swatchAccent: "bg-[#FF9900]",
+                            active: isDark && darkTheme === "cloud-dark",
+                          },
+                          {
+                            id: "codz-dark" as const,
+                            label: "Codz Dark",
+                            desc: "Classic midnight & violet theme",
+                            swatchBg: "bg-[#090D18]",
+                            swatchPanel: "bg-[#111626]",
+                            swatchAccent: "bg-[#8A79FF]",
+                            active: isDark && darkTheme === "codz-dark",
+                          },
+                          {
+                            id: "light" as const,
+                            label: "Light",
+                            desc: "Bright high-clarity studio theme",
+                            swatchBg: "bg-[#F5F7FC]",
+                            swatchPanel: "bg-white",
+                            swatchAccent: "bg-[#6A49EB]",
+                            active: !isDark,
+                          },
+                        ]
+                      ).map((opt) => (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          aria-pressed={opt.active}
+                          onClick={() => onSelectTheme(opt.id)}
+                          className={`rounded-xl border p-3 text-left transition ${
+                            opt.active
+                              ? "border-primary bg-primary/10 ring-1 ring-primary/40"
+                              : "border-border bg-background/50 hover:border-primary/40 hover:bg-muted/40"
+                          }`}
+                        >
+                          <div className={`mb-2.5 flex h-9 items-center gap-1.5 rounded-lg border border-border/60 p-1.5 ${opt.swatchBg}`}>
+                            <div className={`h-full w-4 rounded ${opt.swatchPanel}`} />
+                            <div className={`h-full flex-1 rounded ${opt.swatchPanel}`} />
+                            <div className={`h-4 w-4 rounded-full ${opt.swatchAccent}`} />
+                          </div>
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-xs font-semibold text-foreground">{opt.label}</span>
+                            {opt.active && (
+                              <span className="rounded bg-primary px-1.5 py-0.5 text-[9px] font-bold uppercase text-primary-foreground">
+                                Active
+                              </span>
+                            )}
+                          </div>
+                          <p className="mt-0.5 text-[11px] text-muted-foreground leading-snug">{opt.desc}</p>
+                        </button>
+                      ))}
                     </div>
                   </SurfaceCard>
                 </div>

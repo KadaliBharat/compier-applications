@@ -64,7 +64,7 @@ const mobilePanes = [
 ] as const;
 
 interface WorkspaceHeaderProps {
-  isDark: boolean; user: User | null; activeProject: Project | undefined; projects: Project[];
+  isDark: boolean; darkTheme?: "cloud-dark" | "codz-dark"; user: User | null; activeProject: Project | undefined; projects: Project[];
   filteredDropdownProjects: Project[]; guestListForPopup: Project[]; projectFilter: string;
   projectMenuOpen: boolean; profileMenuOpen: boolean; projectMenuRef: RefObject<HTMLDivElement>;
   profileMenuRef: RefObject<HTMLDivElement>; runState: "idle" | "compiling" | "running";
@@ -76,6 +76,7 @@ interface WorkspaceHeaderProps {
   setSidebarCollapsed: Dispatch<SetStateAction<boolean>>; setProjectMenuOpen: Dispatch<SetStateAction<boolean>>;
   setProjectFilter: Dispatch<SetStateAction<string>>; setNewProjModal: Dispatch<SetStateAction<boolean>>;
   setFontSize: Dispatch<SetStateAction<number>>; setIsDark: Dispatch<SetStateAction<boolean>>;
+  onSelectTheme?: (mode: "cloud-dark" | "codz-dark" | "light") => void;
   setProfileMenuOpen: Dispatch<SetStateAction<boolean>>; setAdminTab: Dispatch<SetStateAction<AdminTab>>;
   setViewMode: Dispatch<SetStateAction<ViewMode>>; setAuthInitialMode: Dispatch<SetStateAction<AuthMode>>;
   setAuthModalOpen: Dispatch<SetStateAction<boolean>>; setMobilePane: Dispatch<SetStateAction<"files" | "editor" | "console">>;
@@ -91,11 +92,11 @@ interface WorkspaceHeaderProps {
 
 export function WorkspaceHeader(props: WorkspaceHeaderProps) {
   const {
-    isDark, user, activeProject, projects,
+    isDark, darkTheme = "cloud-dark", user, activeProject, projects,
     projectMenuOpen, profileMenuOpen, projectMenuRef, profileMenuRef, runState,
     saveState, lastSavedStr, workspaceMode, noteSaveState, mobilePane,
     fontSize = 14, runtimeAvailability,
-    setSidebarCollapsed, setProjectMenuOpen, setFontSize, setIsDark, setProfileMenuOpen,
+    setSidebarCollapsed, setProjectMenuOpen, setFontSize, setIsDark, onSelectTheme, setProfileMenuOpen,
     setAdminTab, setViewMode, setAuthInitialMode, setAuthModalOpen, setMobilePane,
     selectProject, handleLanguageSwitch, handleRun, handleStop,
     flushPendingSaves, handleManualSave, handleFlushNotes, onSwitchToCodeMode,
@@ -144,7 +145,7 @@ export function WorkspaceHeader(props: WorkspaceHeaderProps) {
       <header
         className={`relative z-30 flex items-center justify-between gap-2 px-3 py-2 border-b shrink-0 ${
           isDark
-            ? "bg-background/95 border-border/[0.08] backdrop-blur-md"
+            ? "bg-nav border-border"
             : "bg-card border-border"
         }`}
       >
@@ -275,7 +276,7 @@ export function WorkspaceHeader(props: WorkspaceHeaderProps) {
               title="Open full-screen Notes & Word documents workspace"
               className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-medium transition ${
                 isNotesMode
-                  ? "bg-indigo-600 text-white shadow-sm"
+                  ? "bg-primary text-primary-foreground shadow-sm"
                   : "text-muted-foreground hover:text-foreground"
               }`}
             >
@@ -325,7 +326,7 @@ export function WorkspaceHeader(props: WorkspaceHeaderProps) {
               </Button>
             )
           ) : (
-            <span className="hidden sm:inline-flex items-center gap-1.5 rounded-xl border border-indigo-500/30 bg-indigo-500/10 px-3 py-1.5 text-xs font-semibold text-indigo-400">
+            <span className="hidden sm:inline-flex items-center gap-1.5 rounded-xl border border-primary/35 bg-primary/10 px-3 py-1.5 text-xs font-semibold text-primary">
               <BookOpen className="h-3.5 w-3.5" />
               Notes Mode
             </span>
@@ -456,19 +457,37 @@ export function WorkspaceHeader(props: WorkspaceHeaderProps) {
                   </div>
                 )}
 
-                <button
-                  type="button"
-                  onClick={() => setIsDark((d) => !d)}
-                  className="w-full flex items-center justify-between rounded-xl px-2.5 py-2 hover:bg-primary/15 transition"
-                >
-                  <span className="inline-flex items-center gap-2">
-                    {isDark ? <Sun className="h-3.5 w-3.5 text-warning" /> : <Moon className="h-3.5 w-3.5 text-primary" />}
-                    <span>Appearance</span>
-                  </span>
-                  <span className="text-[11px] text-muted-foreground">
-                    {isDark ? "Dark" : "Light"}
-                  </span>
-                </button>
+                <div className="space-y-1 px-1 py-1">
+                  <div className="flex items-center gap-2 px-1.5 pb-0.5 text-[11px] text-muted-foreground">
+                    {isDark ? <Moon className="h-3.5 w-3.5 text-primary" /> : <Sun className="h-3.5 w-3.5 text-warning" />}
+                    <span>Theme</span>
+                  </div>
+                  <div className="grid grid-cols-3 gap-1">
+                    {(
+                      [
+                        { id: "cloud-dark" as const, label: "Cloud", active: isDark && darkTheme === "cloud-dark" },
+                        { id: "codz-dark" as const, label: "Classic", active: isDark && darkTheme === "codz-dark" },
+                        { id: "light" as const, label: "Light", active: !isDark },
+                      ]
+                    ).map((opt) => (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() => {
+                          if (onSelectTheme) onSelectTheme(opt.id);
+                          else setIsDark(opt.id !== "light");
+                        }}
+                        className={`rounded-lg border px-2 py-1 text-[10px] font-semibold transition ${
+                          opt.active
+                            ? "border-primary bg-primary/15 text-primary"
+                            : "border-border bg-background/50 text-muted-foreground hover:text-foreground"
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
 
                 {/* Mobile quick mode toggle */}
                 <div className="sm:hidden my-1 border-t border-border/[0.08] pt-1">

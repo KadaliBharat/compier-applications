@@ -424,7 +424,7 @@ export const FileTree: React.FC<FileTreeProps> = ({
           placeholder={placeholder}
           className={`w-full rounded-md px-2 py-0.5 text-xs border focus:outline-none ${
             isDark
-              ? "bg-editor border-primary text-primary-foreground"
+              ? "bg-editor border-primary text-foreground"
               : "bg-card border-primary text-foreground"
           }`}
         />
@@ -569,7 +569,7 @@ export const FileTree: React.FC<FileTreeProps> = ({
                   onBlur={() => submitRename(node)}
                   className={`w-full rounded px-1.5 py-0.5 text-xs border focus:outline-none ${
                     isDark
-                      ? "bg-editor border-primary text-primary-foreground"
+                      ? "bg-editor border-primary text-foreground"
                       : "bg-card border-primary text-foreground"
                   }`}
                 />
@@ -993,7 +993,7 @@ export const FileTree: React.FC<FileTreeProps> = ({
                       }}
                       className={`w-full rounded-md px-2 py-0.5 text-xs border focus:outline-none ${
                         isDark
-                          ? "bg-editor border-primary text-primary-foreground"
+                          ? "bg-editor border-primary text-foreground"
                           : "bg-card border-primary text-foreground"
                       }`}
                     />

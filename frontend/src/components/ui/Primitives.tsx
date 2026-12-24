@@ -21,11 +21,11 @@ export const Button: React.FC<ButtonProps> = ({
 
   const variants = {
     primary:
-      "bg-gradient-to-r from-primary to-info text-primary-foreground font-semibold shadow-glow border border-primary/30 hover:brightness-110 active:scale-[0.98]",
+      "codz-btn-primary bg-gradient-to-r from-primary to-info text-primary-foreground font-semibold shadow-glow border border-primary/30 hover:brightness-110 active:scale-[0.98]",
     emerald:
-      "bg-gradient-to-r from-success to-info text-success-foreground font-semibold shadow-emerald-glow border border-success/30 hover:brightness-110 active:scale-[0.98]",
+      "codz-btn-emerald bg-gradient-to-r from-success to-info text-success-foreground font-semibold shadow-emerald-glow border border-success/30 hover:brightness-110 active:scale-[0.98]",
     secondary:
-      "bg-muted/70 hover:bg-accent text-foreground border border-border font-medium active:scale-[0.98]",
+      "bg-muted/80 hover:bg-accent text-foreground border border-border font-medium active:scale-[0.98]",
     ghost:
       "bg-transparent hover:bg-accent text-muted-foreground hover:text-accent-foreground font-medium",
     danger:
@@ -71,9 +71,9 @@ export const SurfaceCard: React.FC<{
   hover?: boolean;
 }> = ({ children, className = "", hover = false }) => (
   <div
-    className={`rounded-2xl border border-border bg-card/95 text-card-foreground shadow-xl shadow-background/20 ${
+    className={`rounded-xl border border-border bg-card text-card-foreground shadow-sm ${
       hover
-        ? "transition-all duration-200 hover:-translate-y-0.5 hover:border-primary/40 hover:shadow-glow"
+        ? "transition-all duration-150 hover:border-primary/50"
         : ""
     } ${className}`}
   >
@@ -173,7 +173,7 @@ export const Avatar: React.FC<{
   return (
     <div
       aria-hidden="true"
-      className={`${dims} flex shrink-0 items-center justify-center rounded-full bg-gradient-to-br from-primary via-primary to-info font-bold text-primary-foreground ring-2 ring-border`}
+      className={`${dims} codz-avatar-fallback flex shrink-0 items-center justify-center rounded-full border bg-gradient-to-br from-primary via-primary to-info font-bold text-primary-foreground border-border`}
     >
       {initials}
     </div>

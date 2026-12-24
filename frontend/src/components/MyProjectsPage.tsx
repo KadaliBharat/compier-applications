@@ -343,7 +343,7 @@ export const MyProjectsPage: React.FC<MyProjectsPageProps> = ({
   return (
     <div className={`min-h-screen flex flex-col ${isDark ? "bg-editor text-foreground" : "bg-muted text-foreground"}`}>
       {/* Top Navigation */}
-      <header className="sticky top-0 z-20 flex items-center justify-between gap-3 border-b border-border bg-background/95 px-4 sm:px-6 py-3 backdrop-blur-md">
+      <header className="sticky top-0 z-20 flex items-center justify-between gap-3 border-b border-border bg-nav px-4 sm:px-6 py-2.5">
         <div className="flex items-center gap-3">
           <button
             type="button"

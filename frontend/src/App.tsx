@@ -15,13 +15,22 @@ import { useCodeRunner } from "./useCodeRunner";
 import { isNoteTabPath, useProjectNotes } from "./useProjectNotes";
 import { useWorkspaceFiles } from "./useWorkspaceFiles";
 import type { PendingSaveEntry } from "./useWorkspaceFiles";
-import { GUEST_STORAGE_KEY, LAST_PROJECT_KEY, PREFS_KEY, loadGuestProjects, loadPrefs } from "./workspaceStorage";
+import { GUEST_STORAGE_KEY, LAST_PROJECT_KEY, PREFS_KEY, loadGuestProjects, loadPrefs, type DarkThemeVariant } from "./workspaceStorage";
 import { loadTabsState, saveTabsState } from "./utils/editorViewState";
 import { AuthProviders, Language, Project, User } from "./types";
 
 export default function App() {
   const initialPrefs = useMemo(() => loadPrefs(), []);
   const [isDark, setIsDark] = useState(initialPrefs.isDark);
+  const [darkTheme, setDarkTheme] = useState<DarkThemeVariant>(initialPrefs.darkTheme);
+  const handleSelectTheme = useCallback((mode: "cloud-dark" | "codz-dark" | "light") => {
+    if (mode === "light") {
+      setIsDark(false);
+    } else {
+      setDarkTheme(mode);
+      setIsDark(true);
+    }
+  }, []);
   const [fontSize, setFontSize] = useState(initialPrefs.fontSize);
   const [leftWidth, setLeftWidth] = useState(initialPrefs.leftWidth);
   const [rightWidth, setRightWidth] = useState(initialPrefs.rightWidth);
@@ -131,11 +140,12 @@ export default function App() {
 
   useEffect(() => {
     document.documentElement.classList.toggle("dark", isDark);
+    document.documentElement.classList.toggle("theme-cloud-dark", isDark && darkTheme === "cloud-dark");
     localStorage.setItem(
       PREFS_KEY,
-      JSON.stringify({ isDark, fontSize, leftWidth, rightWidth, bottomHeight, consoleDock, wordWrap })
+      JSON.stringify({ isDark, darkTheme, fontSize, leftWidth, rightWidth, bottomHeight, consoleDock, wordWrap })
     );
-  }, [isDark, fontSize, leftWidth, rightWidth, bottomHeight, consoleDock, wordWrap]);
+  }, [isDark, darkTheme, fontSize, leftWidth, rightWidth, bottomHeight, consoleDock, wordWrap]);
 
   useEffect(() => {
     if (!user && authChecked) {
@@ -464,7 +474,23 @@ export default function App() {
         "editor.lineHighlightBackground": "#111622",
       },
     });
-    if (isDark) monaco.editor.setTheme("codz-dark");
+    monaco.editor.defineTheme("codz-cloud-dark", {
+      base: "vs-dark",
+      inherit: true,
+      rules: [],
+      colors: {
+        "editor.background": "#0F1115",
+        "editor.foreground": "#F5F6F7",
+        "editorLineNumber.foreground": "#68727E",
+        "editorLineNumber.activeForeground": "#FF9900",
+        "editor.lineHighlightBackground": "#16191F",
+        "editorCursor.foreground": "#FF9900",
+        "editor.selectionBackground": "#FF990033",
+        "editorIndentGuide.background": "#222831",
+        "editorIndentGuide.activeBackground": "#343B44",
+      },
+    });
+    if (isDark) monaco.editor.setTheme(darkTheme === "cloud-dark" ? "codz-cloud-dark" : "codz-dark");
     editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.Enter, () => handleRun());
     editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyS, () => { void handleManualSave(); });
   };
@@ -665,7 +691,9 @@ export default function App() {
         currentUser={user}
         lastOpenedProjectId={activeProjectId}
         isDark={isDark}
+        darkTheme={darkTheme}
         fontSize={fontSize}
+        onSelectTheme={handleSelectTheme}
         onToggleTheme={() => setIsDark((d) => !d)}
         onChangeFontSize={setFontSize}
         onBackToIde={() => setViewMode("ide")}
@@ -706,7 +734,7 @@ export default function App() {
       }`}
     >
       <WorkspaceHeader
-        isDark={isDark} user={user} activeProject={activeProject} projects={projects}
+        isDark={isDark} darkTheme={darkTheme} user={user} activeProject={activeProject} projects={projects}
         filteredDropdownProjects={filteredDropdownProjects} guestListForPopup={guestListForPopup}
         projectFilter={projectFilter} projectMenuOpen={projectMenuOpen} profileMenuOpen={profileMenuOpen}
         projectMenuRef={projectMenuRef} profileMenuRef={profileMenuRef} runState={runState}
@@ -715,7 +743,7 @@ export default function App() {
         fontSize={fontSize} runtimeAvailability={runtimeAvailability}
         setSidebarCollapsed={setSidebarCollapsed} setProjectMenuOpen={setProjectMenuOpen}
         setProjectFilter={setProjectFilter} setNewProjModal={setNewProjModal} setFontSize={setFontSize}
-        setIsDark={setIsDark} setProfileMenuOpen={setProfileMenuOpen} setAdminTab={setAdminTab}
+        setIsDark={setIsDark} onSelectTheme={handleSelectTheme} setProfileMenuOpen={setProfileMenuOpen} setAdminTab={setAdminTab}
         setViewMode={setViewMode} setAuthInitialMode={setAuthInitialMode} setAuthModalOpen={setAuthModalOpen}
         setMobilePane={setMobilePane} selectProject={selectProject} handleDeleteProject={handleDeleteProject}
         handleImportSingleGuest={handleImportSingleGuest} handleLanguageSwitch={handleLanguageSwitch}
@@ -734,7 +762,7 @@ export default function App() {
       <WorkspaceBody
         userId={user?.id}
         activeProject={activeProject} activeFileNode={activeFileNode} activeFilePath={activeFilePath}
-        openTabs={openTabs} dirtyPaths={dirtyPaths} isDark={isDark} leftWidth={leftWidth}
+        openTabs={openTabs} dirtyPaths={dirtyPaths} isDark={isDark} darkTheme={darkTheme} leftWidth={leftWidth}
         rightWidth={rightWidth} bottomHeight={bottomHeight} consoleDock={consoleDock}
         consoleCollapsed={consoleCollapsed} wordWrap={wordWrap} mobilePane={mobilePane}
         sidebarCollapsed={sidebarCollapsed} saveState={saveState} isAuthenticated={Boolean(user)}

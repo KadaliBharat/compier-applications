@@ -5,12 +5,14 @@
 :root {
   --radius: 0.75rem;
   --c-background: 245 247 252;
+  --c-nav: 255 255 255;
   --c-foreground: 20 26 43;
   --c-card: 255 255 255;
   --c-card-foreground: 20 26 43;
   --c-popover: 255 255 255;
   --c-popover-foreground: 20 26 43;
   --c-primary: 106 73 235;
+  --c-primary-hover: 92 60 218;
   --c-primary-foreground: 250 250 253;
   --c-secondary: 233 233 252;
   --c-secondary-foreground: 68 52 147;
@@ -35,17 +37,22 @@
   --c-panel-foreground: 27 33 51;
   --primary: rgb(106 73 235);
   --info: rgb(0 152 192);
+  --shadow-glow-val: 0 10px 30px -12px rgb(var(--c-primary) / 0.45);
+  --shadow-emerald-glow-val: 0 10px 30px -12px rgb(var(--c-success) / 0.4);
 }
 
+/* Classic Codz Dark (preserved for users who prefer it) */
 .dark {
   color-scheme: dark;
   --c-background: 9 13 24;
+  --c-nav: 9 13 24;
   --c-foreground: 232 235 244;
   --c-card: 17 22 38;
   --c-card-foreground: 232 235 244;
   --c-popover: 20 26 43;
   --c-popover-foreground: 232 235 244;
   --c-primary: 138 121 255;
+  --c-primary-hover: 124 106 242;
   --c-primary-foreground: 250 250 253;
   --c-secondary: 36 35 60;
   --c-secondary-foreground: 207 207 251;
@@ -70,6 +77,48 @@
   --c-panel-foreground: 224 228 239;
   --primary: rgb(138 121 255);
   --info: rgb(54 193 221);
+  --shadow-glow-val: 0 10px 30px -12px rgb(var(--c-primary) / 0.55);
+  --shadow-emerald-glow-val: 0 10px 30px -12px rgb(var(--c-success) / 0.5);
+}
+
+/* Codz Cloud Dark — AWS Management Console inspired dark palette */
+.dark.theme-cloud-dark {
+  color-scheme: dark;
+  --c-background: 15 17 21;         /* #0F1115 Main background */
+  --c-nav: 22 25 31;                /* #16191F Navigation background */
+  --c-card: 28 33 40;               /* #1C2128 Panel background */
+  --c-card-foreground: 245 246 247; /* #F5F6F7 Primary text */
+  --c-popover: 34 40 49;            /* #222831 Secondary panel */
+  --c-popover-foreground: 245 246 247;
+  --c-foreground: 245 246 247;      /* #F5F6F7 Primary text */
+  --c-primary: 255 153 0;           /* #FF9900 Primary accent */
+  --c-primary-hover: 230 138 0;     /* #E68A00 Secondary accent */
+  --c-primary-foreground: 17 19 23; /* High-contrast dark ink on #FF9900 */
+  --c-secondary: 34 40 49;          /* #222831 Secondary panel */
+  --c-secondary-foreground: 245 246 247;
+  --c-muted: 34 40 49;              /* #222831 Secondary panel */
+  --c-muted-foreground: 170 178 188;/* #AAB2BC Secondary text */
+  --c-accent: 43 50 60;             /* Subtle hover/selection slate */
+  --c-accent-foreground: 245 246 247;
+  --c-destructive: 240 68 82;       /* #F04452 Error */
+  --c-destructive-foreground: 255 255 255;
+  --c-border: 52 59 68;             /* #343B44 Borders */
+  --c-input: 52 59 68;              /* #343B44 Input borders */
+  --c-ring: 255 153 0;              /* #FF9900 Focus ring */
+  --c-success: 46 186 114;          /* #2EBA72 Success */
+  --c-success-foreground: 12 22 17;
+  --c-warning: 245 185 66;          /* #F5B942 Warning */
+  --c-warning-foreground: 28 20 5;
+  --c-info: 94 179 246;             /* Readable slate-sky info accent */
+  --c-info-foreground: 10 18 28;
+  --c-editor: 15 17 21;             /* #0F1115 Editor canvas */
+  --c-editor-foreground: 245 246 247;
+  --c-panel: 28 33 40;              /* #1C2128 Panel background */
+  --c-panel-foreground: 245 246 247;
+  --primary: rgb(255 153 0);
+  --info: rgb(230 138 0);
+  --shadow-glow-val: 0 2px 8px -2px rgb(0 0 0 / 0.45);
+  --shadow-emerald-glow-val: 0 2px 8px -2px rgb(0 0 0 / 0.45);
 }
 
 @layer base {
@@ -97,7 +146,7 @@
 
   button,
   [role="button"] {
-    outline-offset: 3px;
+    outline-offset: 2px;
   }
 
   :focus-visible {
@@ -108,15 +157,52 @@
 
 .bg-dev-grid {
   background-image:
-    linear-gradient(to right, rgb(var(--c-primary) / 0.09) 1px, transparent 1px),
-    linear-gradient(to bottom, rgb(var(--c-primary) / 0.09) 1px, transparent 1px);
+    linear-gradient(to right, rgb(var(--c-primary) / 0.08) 1px, transparent 1px),
+    linear-gradient(to bottom, rgb(var(--c-primary) / 0.08) 1px, transparent 1px);
   background-size: 32px 32px;
+}
+
+.dark.theme-cloud-dark .bg-dev-grid {
+  background-image:
+    linear-gradient(to right, rgb(var(--c-border) / 0.25) 1px, transparent 1px),
+    linear-gradient(to bottom, rgb(var(--c-border) / 0.25) 1px, transparent 1px);
 }
 
 .codz-ambient {
   background:
     radial-gradient(circle at 12% 12%, rgb(var(--c-primary) / 0.22), transparent 38%),
     radial-gradient(circle at 88% 80%, rgb(var(--c-info) / 0.14), transparent 38%);
+}
+
+.dark.theme-cloud-dark .codz-ambient {
+  background:
+    radial-gradient(circle at 12% 12%, rgb(255 153 0 / 0.05), transparent 42%),
+    radial-gradient(circle at 88% 80%, rgb(52 59 68 / 0.18), transparent 42%);
+}
+
+/* Console-flat primary button & badge polish in Codz Cloud Dark (removes heavy gradients/glows) */
+.dark.theme-cloud-dark .codz-btn-primary {
+  background: rgb(var(--c-primary));
+  border-color: rgb(var(--c-primary-hover));
+  box-shadow: none;
+}
+.dark.theme-cloud-dark .codz-btn-primary:hover {
+  background: rgb(var(--c-primary-hover));
+  filter: none;
+}
+.dark.theme-cloud-dark .codz-btn-emerald {
+  background: rgb(var(--c-success));
+  border-color: rgb(var(--c-success));
+  color: rgb(var(--c-success-foreground));
+  box-shadow: none;
+}
+.dark.theme-cloud-dark .codz-btn-emerald:hover {
+  filter: brightness(1.06);
+}
+.dark.theme-cloud-dark .codz-avatar-fallback {
+  background: rgb(var(--c-secondary));
+  color: rgb(var(--c-primary));
+  border-color: rgb(var(--c-border));
 }
 
 ::-webkit-scrollbar {
@@ -127,11 +213,11 @@
   background: transparent;
 }
 ::-webkit-scrollbar-thumb {
-  background: rgb(var(--c-muted-foreground) / 0.25);
+  background: rgb(var(--c-muted-foreground) / 0.28);
   border-radius: 9999px;
 }
 ::-webkit-scrollbar-thumb:hover {
-  background: rgb(var(--c-muted-foreground) / 0.45);
+  background: rgb(var(--c-muted-foreground) / 0.5);
 }
 
 @media (prefers-reduced-motion: reduce) {

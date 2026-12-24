@@ -254,7 +254,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   return (
     <div className="min-h-screen bg-editor text-foreground flex flex-col">
       {/* Admin Header */}
-      <header className="sticky top-0 z-30 border-b border-border/[0.07] bg-background/95 backdrop-blur-md px-4 sm:px-6 py-3 flex items-center justify-between gap-3">
+      <header className="sticky top-0 z-30 border-b border-border bg-nav px-4 sm:px-6 py-2.5 flex items-center justify-between gap-3">
         <div className="flex items-center gap-3">
           <Button variant="secondary" size="sm" onClick={onBackToIde}>
             <ArrowLeft className="h-3.5 w-3.5" />
@@ -307,10 +307,10 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   key={item.id}
                   type="button"
                   onClick={() => setTab(item.id)}
-                  className={`flex items-center gap-2.5 rounded-xl px-3.5 py-2.5 text-xs font-medium whitespace-nowrap transition-all ${
+                  className={`flex items-center gap-2.5 rounded-lg px-3 py-2 text-xs font-medium whitespace-nowrap transition-colors ${
                     active
-                      ? "bg-gradient-to-r from-warning/80 to-primary/90 text-primary-foreground shadow-glow"
-                      : "text-muted-foreground hover:bg-card/[0.05] hover:text-foreground"
+                      ? "bg-primary text-primary-foreground font-semibold"
+                      : "text-muted-foreground hover:bg-accent hover:text-foreground"
                   }`}
                 >
                   {item.icon}
